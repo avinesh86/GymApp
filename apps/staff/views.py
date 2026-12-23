@@ -34,6 +34,7 @@ from .serializers import (
 
 class StaffProfileViewSet(TenantScopedMixin, ModelViewSet):
     permission_classes = [IsGymManager]
+    search_fields = ["name"]
 
     def get_serializer_class(self):
         if self.action == "list":

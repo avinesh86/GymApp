@@ -11,6 +11,7 @@ import { PageHeader } from '../../components/shared/PageHeader'
 import { PageSpinner } from '../../components/ui/Spinner'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Button } from '../../components/ui/Button'
+import { ClearFiltersButton } from '../../components/ui/ClearFiltersButton'
 import { Pagination } from '../../components/ui/Pagination'
 import { Modal } from '../../components/ui/Modal'
 import { usePermission } from '../../hooks/usePermission'
@@ -57,6 +58,16 @@ export function InvoicesPage() {
 
   const search = useDebounce(searchInput, 300)
 
+  // `search` trails the box by a moment; until it catches up the list is still
+  // filtered, so the page must not claim there are no invoices at all.
+  const hasFilters = !!searchInput || !!search || !!statusFilter
+
+  function clearFilters() {
+    setSearchInput('')
+    setStatusFilter('')
+    setPage(1)
+  }
+
   const { mutate: generate, isPending: isGenerating } = useMutation({
     mutationFn: () => generateInvoice({ period_start: genStart, period_end: genEnd }),
     onSuccess: (invoice) => {
@@ -76,7 +87,7 @@ export function InvoicesPage() {
   })
   const readyToPay = readyPage?.results ?? []
 
-  const { data: invoicesPage, isLoading: allLoading } = useQuery({
+  const { data: invoicesPage, isLoading: allLoading, isError, refetch } = useQuery({
     queryKey: ['invoices', { search, status: statusFilter, page }],
     queryFn: () => listInvoices({ search: search || undefined, status: statusFilter || undefined, page, page_size: 20 }),
   })
@@ -162,6 +173,7 @@ export function InvoicesPage() {
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
         </select>
+        <ClearFiltersButton active={hasFilters} onClear={clearFilters} />
       </div>
 
       {/* All invoices */}
@@ -169,6 +181,20 @@ export function InvoicesPage() {
         <h2 className="text-sm font-semibold text-gray-700 mb-3">All Invoices</h2>
         {allLoading ? (
           <PageSpinner />
+        ) : isError && !invoicesPage ? (
+          <EmptyState
+            icon={<FileText className="h-12 w-12" />}
+            title="Couldn't load invoices"
+            description="Check your connection and try again, and tell us if it keeps happening."
+            action={{ label: 'Try again', onClick: () => refetch() }}
+          />
+        ) : allInvoices.length === 0 && hasFilters ? (
+          <EmptyState
+            icon={<FileText className="h-12 w-12" />}
+            title="No invoices match these filters"
+            description="Try a different search or status, or clear them to see every invoice"
+            action={{ label: 'Clear Filters', onClick: clearFilters }}
+          />
         ) : allInvoices.length === 0 ? (
           <EmptyState
             icon={<FileText className="h-12 w-12" />}

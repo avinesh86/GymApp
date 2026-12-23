@@ -21,14 +21,81 @@ function setRole(role: string) {
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <InvoicesPage />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return client
 }
+
+describe('InvoicesPage — searching', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(listInvoices).mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
+    setRole('gym_manager')
+  })
+
+  it('sends what was typed, and says so when nothing matches', async () => {
+    renderPage()
+    expect(await screen.findByText('No invoices found')).toBeInTheDocument()
+
+    await userEvent.type(screen.getByPlaceholderText('Search invoices...'), 'aroha')
+
+    await waitFor(() =>
+      expect(listInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'aroha', page: 1 })),
+    )
+    expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument()
+    expect(screen.queryByText('No invoices found')).not.toBeInTheDocument()
+
+    // One beside the filters, one in the message.
+    const clear = screen.getAllByRole('button', { name: 'Clear Filters' })
+    expect(clear).toHaveLength(2)
+    await userEvent.click(clear[1])
+    expect(screen.getByPlaceholderText('Search invoices...')).toHaveValue('')
+    // Still showing the old results, so not "no invoices" yet.
+    expect(screen.queryByText('No invoices found')).not.toBeInTheDocument()
+    expect(await screen.findByText('No invoices found')).toBeInTheDocument()
+  })
+
+  it('says a search failed rather than that nothing matched', async () => {
+    renderPage()
+    await screen.findByText('No invoices found')
+
+    vi.mocked(listInvoices).mockRejectedValue(new Error('500'))
+    await userEvent.type(screen.getByPlaceholderText('Search invoices...'), 'aroha')
+
+    expect(await screen.findByText("Couldn't load invoices")).toBeInTheDocument()
+    expect(screen.queryByText('No invoices match these filters')).not.toBeInTheDocument()
+
+    vi.mocked(listInvoices).mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument()
+  })
+
+  it('keeps the list on screen when refreshing it fails', async () => {
+    vi.mocked(listInvoices).mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: 1, invoice_number: 'INV-20260601-ABCD', instructor_name: 'Aroha Ngata', status: 'draft',
+        period_start: '2026-06-01', period_end: '2026-06-30', total_amount: '50.00',
+      } as never],
+    })
+    const client = renderPage()
+    await screen.findByText('INV-20260601-ABCD')
+
+    vi.mocked(listInvoices).mockRejectedValue(new Error('offline'))
+    await client.refetchQueries({ queryKey: ['invoices'] })
+
+    await waitFor(() =>
+      expect(client.getQueryCache().getAll().some((query) => query.state.status === 'error')).toBe(true),
+    )
+    expect(screen.getByText('INV-20260601-ABCD')).toBeInTheDocument()
+    expect(screen.queryByText("Couldn't load invoices")).not.toBeInTheDocument()
+  })
+})
 
 describe('InvoicesPage — instructor generate (invoice redesign)', () => {
   beforeEach(() => {
