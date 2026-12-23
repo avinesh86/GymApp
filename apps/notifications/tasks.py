@@ -46,7 +46,7 @@ def _dispatch_notification(notification):
     from apps.staff.models import StaffProfile
 
     try:
-        staff = StaffProfile.objects.get(
+        staff = StaffProfile.objects.joined().get(
             user=notification.recipient,
             tenant=notification.tenant,
         )

@@ -5,6 +5,7 @@ they do there but not the login itself.
 """
 
 import pytest
+from django.core import mail
 from rest_framework.test import APIClient
 
 from apps.imports.parsers import import_staff
@@ -49,7 +50,8 @@ def shared(gym, api):
         "/api/v1/staff/", {"name": "Sam Shared", "email": user.email, "role": "instructor"}, format="json"
     )
     assert response.status_code == 201
-    assert user.membership_for(gym) is not None
+    user.memberships.filter(tenant=gym).update(is_active=True, invited_at=None)  # they accepted
+    mail.outbox.clear()
     return user
 
 
@@ -98,6 +100,7 @@ def test_someone_who_left_their_last_gym_can_be_turned_back_on(api, gym):
     assert api.post(
         "/api/v1/staff/", {"name": "Mo Mover", "email": user.email, "role": "instructor"}, format="json"
     ).status_code == 201
+    user.memberships.filter(tenant=gym).update(is_active=True, invited_at=None)  # they accepted
     assert api.patch(f"/api/v1/users/{user.pk}/", {"is_active": True}, format="json").status_code == 200
     user.refresh_from_db()
     assert user.is_active is True
@@ -360,10 +363,3 @@ class TestInvitingSomeoneAgain:
         assert self._invite(api, member.email, "owner").status_code == 403
         assert self._invite(api, member.email, "nonsense").status_code == 400
         assert member.membership_for(gym) is None
-
-    def test_someone_from_another_gym_is_sent_to_the_staff_page(self, api, gym):
-        user = UserFactory(tenant=TenantFactory(), email="else@test.com")
-        response = self._invite(api, user.email)
-        assert response.status_code == 400
-        assert "Staff page" in str(response.data)
-        assert user.membership_for(gym) is None

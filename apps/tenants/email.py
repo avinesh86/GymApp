@@ -1,10 +1,11 @@
 """Outgoing email addressed from each tenant's own mailbox.
 
 Tenants set a from-address and a Gmail App Password under Settings ->
-Notifications. Every transactional email (cover offers, staff invites,
-notification digests) goes out through that, so mail reaches staff from their
-gym rather than from FitOps. Tenants without a configured sender fall back to
-the global ``EMAIL_*`` settings.
+Notifications. Everyday email (cover offers, notification digests) goes out
+through that, so mail reaches staff from their gym rather than from FitOps.
+Tenants without a configured sender fall back to the global ``EMAIL_*``
+settings. Links that open someone's login never use it: see
+``get_account_email_sender``.
 """
 
 import logging
@@ -81,6 +82,21 @@ def get_tenant_email_sender(tenant, default_display_name: str = "") -> TenantEma
         address=address,
         display_name=display_name,
         reply_to=getattr(settings, "EMAIL_REPLY_TO", "") or address,
+    )
+
+
+def get_account_email_sender(tenant) -> TenantEmailSender:
+    """Sender for links that open someone's login.
+
+    Never the gym's own mailbox: whoever holds it could read the link in Sent,
+    and the login may open other gyms too. Nor is it the reply-to, as a reply
+    can quote the link.
+    """
+    from .models import TenantSettings
+
+    tenant_settings = TenantSettings.objects.filter(tenant=tenant).first()
+    return _shared_sender(
+        (getattr(tenant_settings, "notification_from_name", "") or "").strip() or tenant.name
     )
 
 

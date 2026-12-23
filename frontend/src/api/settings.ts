@@ -93,7 +93,12 @@ export async function listUsersPage(
 
 /** `restored`: this gym had removed them, so they were put back. They are only
  * emailed (`invite_sent`) if they never chose a password. */
-export type InvitedUser = User & { invite_sent?: boolean; restored?: boolean }
+export type InvitedUser = User & {
+  invite_sent?: boolean
+  restored?: boolean
+  /** They have a login from another gym, so they join once they accept. */
+  must_accept?: boolean
+}
 
 export async function inviteUser(data: {
   email: string

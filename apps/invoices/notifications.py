@@ -19,7 +19,7 @@ def _period(invoice) -> str:
 
 
 def _staff_with_roles(tenant, roles):
-    return StaffProfile.objects.filter(
+    return StaffProfile.objects.joined().filter(
         tenant=tenant, role__in=roles, status=StaffProfile.Status.ACTIVE, is_deleted=False
     ).select_related("user")
 

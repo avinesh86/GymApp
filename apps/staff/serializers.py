@@ -119,6 +119,8 @@ class StaffProfileListSerializer(NameMixin, serializers.ModelSerializer):
     first_name = serializers.SerializerMethodField()
     last_name = serializers.SerializerMethodField()
     capabilities = serializers.SerializerMethodField()
+    # From the queryset: they have a login but haven't accepted this gym's invite.
+    waiting_to_accept = serializers.BooleanField(read_only=True)
 
     def get_capabilities(self, obj):
         # Only active capabilities power the class tags on the staff tile.
@@ -128,5 +130,5 @@ class StaffProfileListSerializer(NameMixin, serializers.ModelSerializer):
 
     class Meta:
         model = StaffProfile
-        fields = ["id", "name", "first_name", "last_name", "email", "phone", "role", "status", "avatar", "reliability_score", "capabilities"]
+        fields = ["id", "name", "first_name", "last_name", "email", "phone", "role", "status", "avatar", "reliability_score", "capabilities", "waiting_to_accept"]
         read_only_fields = ["id", "name", "first_name", "last_name", "email", "phone", "role", "status", "avatar", "reliability_score", "capabilities"]

@@ -3,6 +3,9 @@
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import AuthenticationFailed
 
+# Set on a token when its login's email was already confirmed.
+CONFIRMED_CLAIM = "email_confirmed"
+
 
 class MembershipJWTAuthentication(JWTAuthentication):
     """Resolve the user, then sync their active gym's tenant + role onto them.
@@ -19,6 +22,11 @@ class MembershipJWTAuthentication(JWTAuthentication):
 
     def get_user(self, validated_token):
         user = super().get_user(validated_token)
+
+        if user.email_confirmed and not validated_token.get(CONFIRMED_CLAIM):
+            # Signed in before the owner of the email chose the password, so
+            # it may be someone else.
+            raise AuthenticationFailed("Please sign in again.", code="signed_in_before_confirming")
 
         tenant_id = validated_token.get("tenant_id")
         if tenant_id is None:

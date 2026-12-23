@@ -22,7 +22,7 @@ def _event_label(event) -> str:
 
 def _managers(tenant):
     """Active admins / gym managers / team leaders with a linked login."""
-    return StaffProfile.objects.filter(
+    return StaffProfile.objects.joined().filter(
         tenant=tenant,
         role__in=["admin", "gym_manager", "team_leader"],
         status=StaffProfile.Status.ACTIVE,

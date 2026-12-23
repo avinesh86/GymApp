@@ -71,6 +71,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     )
     is_active = models.BooleanField(default=True, db_index=True)
     is_staff = models.BooleanField(default=False)
+    # They chose their password from a link sent to this email, so nobody else
+    # can have set it for them.
+    email_confirmed = models.BooleanField(default=False, db_default=False)
     date_joined = models.DateTimeField(auto_now_add=True)
 
     USERNAME_FIELD = "email"
@@ -110,6 +113,12 @@ class User(AbstractBaseUser, PermissionsMixin):
         )
 
 
+class MembershipQuerySet(models.QuerySet):
+    def invited(self):
+        """Asked to join, and still to accept."""
+        return self.filter(is_active=False, invited_at__isnull=False)
+
+
 class Membership(models.Model):
     """A user's belonging to one gym (tenant), with a role scoped to that gym.
 
@@ -133,7 +142,12 @@ class Membership(models.Model):
         db_index=True,
     )
     is_active = models.BooleanField(default=True, db_index=True)
+    # Set while they have been asked to join and haven't accepted. Until then
+    # is_active is False, so the login doesn't open this gym.
+    invited_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = MembershipQuerySet.as_manager()
 
     class Meta:
         db_table = "users_membership"
@@ -141,3 +155,7 @@ class Membership(models.Model):
 
     def __str__(self):
         return f"{self.user.email} @ {self.tenant.slug} ({self.role})"
+
+    @property
+    def is_invited(self) -> bool:
+        return not self.is_active and self.invited_at is not None

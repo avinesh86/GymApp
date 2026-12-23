@@ -1,11 +1,13 @@
+from django.db import transaction
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
 from apps.core.mixins import TenantScopedMixin
 from apps.core.permissions import IsAdmin, IsGymManager
+from apps.users.addresses import EmailRefused
 from apps.users.constants import UserRole
 
 from .models import (
@@ -18,7 +20,7 @@ from .models import (
     StaffQualification,
 )
 from .permissions import IsGymManagerOrSelf
-from .services import provision_user, sync_membership_role
+from .services import cancel_invitation, provision_user, send_invitation, sync_membership_role
 from .serializers import (
     PaymentDetailsSerializer,
     StaffAvailabilitySerializer,
@@ -43,7 +45,7 @@ class StaffProfileViewSet(TenantScopedMixin, ModelViewSet):
     def get_queryset(self):
         qs = StaffProfile.objects.filter(
             tenant=self.request.tenant, is_deleted=False
-        ).select_related("user").prefetch_related("qualifications", "capabilities__class_type")
+        ).with_waiting().select_related("user").prefetch_related("qualifications", "capabilities__class_type")
         params = self.request.query_params
 
         status_filter = params.get("status")
@@ -100,20 +102,49 @@ class StaffProfileViewSet(TenantScopedMixin, ModelViewSet):
         # StaffProfile.user is required and managed here (the field is read-only
         # on the serializer): provision/reuse the global login from the email,
         # ensure a membership in this gym, then save the profile linked to it.
-        # New accounts get a set-password invite.
-        user, _ = provision_user(
-            email=data.get("email", ""),
-            name=data.get("name", ""),
-            tenant=self.request.tenant,
-            role=data.get("role", ""),
-            send_invite=True,
-        )
-        serializer.save(
-            tenant=self.request.tenant,
-            user=user,
-            created_by=self.request.user,
-            updated_by=self.request.user,
-        )
+        # They are emailed last, once everything is saved.
+        tenant = self.request.tenant
+        existing = StaffProfile.objects.filter(tenant=tenant, email=data.get("email", "")).first()
+        if existing and not existing.is_deleted:
+            raise ValidationError(
+                {"email": ["There's already a staff profile with this email. To give them access again, "
+                           "invite them in Settings, under Access."]}
+            )
+        try:
+            # Together, so a failure doesn't leave a login nobody was told about.
+            with transaction.atomic():
+                user, created = provision_user(
+                    email=data.get("email", ""), name=data.get("name", ""), tenant=tenant, role=data.get("role", "")
+                )
+                extra = {"tenant": tenant, "user": user, "updated_by": self.request.user}
+                if existing:
+                    # They were deleted and are back: the same profile, with
+                    # its history, takes the new details.
+                    serializer.instance = existing
+                    extra.update(is_deleted=False, status=data.get("status", StaffProfile.Status.ACTIVE))
+                else:
+                    extra["created_by"] = self.request.user
+                serializer.save(**extra)
+                # They may never have lost their access, and it should match the
+                # role they are back with. Not if it's not this person's to change.
+                membership = user.membership_for(tenant)
+                if existing and membership and UserRole.may_decide(self.request.user.role, membership.role):
+                    sync_membership_role(user, tenant, serializer.instance.role)
+        except EmailRefused as exc:
+            raise ValidationError({"email": [str(exc)]}) from exc
+        self.invite_sent = send_invitation(user, tenant, created=created)
+        self.must_accept = user.memberships.invited().filter(tenant=tenant).exists()
+
+    def perform_destroy(self, instance):
+        with transaction.atomic():
+            cancel_invitation(instance.user, instance.tenant)
+            super().perform_destroy(instance)
+
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        # So the page can say what happens next.
+        response.data = {**response.data, "invite_sent": self.invite_sent, "must_accept": self.must_accept}
+        return response
 
     def perform_update(self, serializer):
         was_active = serializer.instance.status == StaffProfile.Status.ACTIVE
@@ -124,7 +155,7 @@ class StaffProfileViewSet(TenantScopedMixin, ModelViewSet):
             # gym managers and admins can change it; ownership is only handed
             # out or taken away by someone with full access.
             # Their access can be higher than the profile says.
-            membership = serializer.instance.user.membership_for(self.request.tenant)
+            membership = serializer.instance.user.memberships.filter(tenant=self.request.tenant).first()
             access = membership.role if membership else None
             if not UserRole.may_decide(self.request.user.role, old_role, new_role, access):
                 raise PermissionDenied("Only an owner or gym manager can change who is an owner or gym manager.")

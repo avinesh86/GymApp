@@ -142,6 +142,8 @@ export interface StaffMember {
   reliability_score: number | null
   avatar: string | null
   capabilities?: Capability[]
+  /** Has a login but hasn't accepted this gym's invite yet. List only. */
+  waiting_to_accept?: boolean
   updated_at?: string
 }
 
@@ -580,6 +582,8 @@ export interface User {
   role: UserRole
   is_active: boolean
   date_joined: string
+  /** Has a login from another gym and hasn't accepted this gym's invite yet. */
+  invited?: boolean
 }
 
 // ─── Dashboard ───────────────────────────────────────────────────────────────

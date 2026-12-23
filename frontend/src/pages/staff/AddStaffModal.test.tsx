@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import toast from 'react-hot-toast'
 import { AddStaffModal } from './AddStaffModal'
 import { createStaff, createPayRate, createCapability } from '../../api/staff'
 import { listClassTypes } from '../../api/timetable'
@@ -69,5 +70,23 @@ describe('AddStaffModal — Classes Can Teach (F5)', () => {
 
     await waitFor(() => expect(createStaff).toHaveBeenCalledTimes(1))
     expect(createCapability).not.toHaveBeenCalled()
+  })
+})
+
+describe('AddStaffModal — what it says afterwards', () => {
+  it.each([
+    [{ invite_sent: true, must_accept: false }, 'success', 'Staff member added'],
+    [{ invite_sent: true, must_accept: true }, 'success', "they'll get an email to accept first"],
+    [{ invite_sent: false, must_accept: true }, 'error', "invite email couldn't be sent"],
+  ] as const)('%o', async (result, kind, message) => {
+    vi.clearAllMocks()
+    vi.mocked(createStaff).mockResolvedValue({ id: 1, ...result } as never)
+    vi.mocked(listClassTypes).mockResolvedValue([] as never)
+    renderModal()
+    await userEvent.type(screen.getByLabelText('First Name'), 'Ada')
+    await userEvent.type(screen.getByLabelText('Last Name'), 'Lovelace')
+    await userEvent.type(screen.getByLabelText('Email'), 'ada@t.com')
+    await userEvent.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(vi.mocked(toast[kind]).mock.calls[0]?.[0]).toContain(message))
   })
 })

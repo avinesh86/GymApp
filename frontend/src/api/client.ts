@@ -48,6 +48,11 @@ apiClient.interceptors.response.use(
       _retry?: boolean
     }
 
+    if (error.response?.status === 401 && originalRequest._retry) {
+      // Even a fresh token was refused: this session has been ended, say by
+      // choosing a new password elsewhere. Back to the sign-in page.
+      useAuthStore.getState().logout()
+    }
     if (error.response?.status !== 401 || originalRequest._retry) {
       return Promise.reject(error)
     }

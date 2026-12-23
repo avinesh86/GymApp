@@ -2,6 +2,26 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from apps.core.models import TenantAwareModel
+from apps.users.models import Membership
+
+
+class StaffProfileQuerySet(models.QuerySet):
+    def with_waiting(self):
+        """Adds waiting_to_accept: invited to the gym, but not in it yet."""
+        invited = Membership.objects.invited().filter(
+            user=models.OuterRef("user"), tenant=models.OuterRef("tenant")
+        )
+        return self.annotate(waiting_to_accept=models.Exists(invited))
+
+    def joined(self):
+        """Only people in the gym now. The rest get no work or notices."""
+        places = Membership.objects.filter(user=models.OuterRef("user"), tenant=models.OuterRef("tenant"))
+        # An old login may have no membership at its home gym until it next
+        # signs in, which creates one.
+        return self.filter(
+            models.Exists(places.filter(is_active=True))
+            | (models.Q(user__tenant=models.F("tenant")) & ~models.Exists(places))
+        )
 
 
 class StaffProfile(TenantAwareModel):
@@ -46,6 +66,8 @@ class StaffProfile(TenantAwareModel):
         validators=[MinValueValidator(0), MaxValueValidator(100)],
         help_text="Separate score tracking cover-specific reliability.",
     )
+
+    objects = StaffProfileQuerySet.as_manager()
 
     class Meta:
         db_table = "staff_profile"

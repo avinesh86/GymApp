@@ -31,6 +31,7 @@ import { AcceptCoverPage } from './pages/cover/AcceptCoverPage'
 import { SignupPage } from './pages/auth/SignupPage'
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage'
 import { SetPasswordPage } from './pages/auth/SetPasswordPage'
+import { JoinGymPage } from './pages/auth/JoinGymPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -165,6 +166,7 @@ export default function App() {
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/set-password" element={<SetPasswordPage />} />
+          <Route path="/join" element={<JoinGymPage />} />
           <Route path="/cover/accept/:code" element={<AcceptCoverPage />} />
 
           {/* Protected */}

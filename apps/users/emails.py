@@ -1,8 +1,8 @@
 """Transactional emails for the users app (invite + password reset).
 
-Sends through the recipient's tenant outgoing-email config, the same way cover
-and notification emails do. Both messages carry a single action link, so they
-share one HTML shell — users/account_action_email.html — with a plain-text
+Sent from the shared FitOps address, not a gym's own mailbox: these links open
+someone's login. Each message carries a single action link, so they share one
+HTML shell — users/account_action_email.html — with a plain-text
 alternative for clients that will not render it.
 """
 
@@ -11,10 +11,11 @@ import logging
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 
-from apps.tenants.email import get_tenant_email_sender
+from apps.tenants.email import get_account_email_sender
 
 from .invites import build_invite_url
-from .models import User
+from .joining import build_join_url, needs_password
+from .models import Membership, User
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +31,10 @@ def _send(
     action_url: str,
     footer_note: str,
     plain_body: str,
+    tenant=None,
 ) -> bool:
     """Send one account email. Failures are logged, never raised."""
-    sender = get_tenant_email_sender(user.tenant, default_display_name=user.tenant.name)
+    sender = get_account_email_sender(tenant or user.tenant)
 
     html_body = render_to_string(
         "users/account_action_email.html",
@@ -87,6 +89,31 @@ def send_invite_email(user: User) -> bool:
             f"{url}\n\n"
             "This link expires once you set your password.\n"
         ),
+    )
+
+
+def send_join_email(membership: Membership) -> bool:
+    """Ask someone who already has a login to join another gym."""
+    user, gym_name = membership.user, membership.tenant.name
+    url = build_join_url(membership)
+    ask = f"{gym_name} would like to add you on FitOps. You already have a login, so accept to add this gym to it."
+    if needs_password(user):
+        ask += (
+            " We haven't confirmed yet that this email is yours, so you'll choose a new password to keep your login"
+            " safe. Your old password will stop working at every gym."
+        )
+    note = "This link works once, for 14 days. If you don't know this gym, ignore this email and nothing changes."
+    return _send(
+        user,
+        f"Join {gym_name} on FitOps",
+        kind="join",
+        heading=f"Join {gym_name}",
+        intro=ask,
+        action_label="Accept",
+        action_url=url,
+        footer_note=note,
+        plain_body=f"Hi {user.first_name or 'there'},\n\n{ask}\n\n{url}\n\n{note}\n",
+        tenant=membership.tenant,
     )
 
 

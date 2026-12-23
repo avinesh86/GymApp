@@ -1,5 +1,7 @@
+from django.db import transaction
 from rest_framework import serializers
 
+from .addresses import find_login
 from .models import User
 
 
@@ -37,11 +39,15 @@ class UserSerializer(serializers.ModelSerializer):
         extra_kwargs = {"email": {"validators": []}}
 
     def validate_email(self, value):
-        user = User.objects.filter(email__iexact=value).first()
-        if user and user.membership_for(self.context["request"].tenant):
-            raise serializers.ValidationError("This person is already in this gym.")
+        # Someone with a login from another gym is invited instead, by the view.
+        user = find_login(value)
         if user:
-            raise serializers.ValidationError("This person already has a login. Add them on the Staff page instead.")
+            membership = user.memberships.filter(tenant=self.context["request"].tenant).first()
+            raise serializers.ValidationError(
+                "This person has already been invited. Use Send invite again in the list."
+                if membership and membership.is_invited
+                else "This person is already in this gym."
+            )
         return value
 
     def create(self, validated_data):
@@ -68,12 +74,16 @@ class _FixedFieldsMixin:
 
 
 class _RoleAtThisGymMixin:
-    """Shows someone's role at this gym. User.role is their home gym's. Needs
+    """Shows someone's place at this gym: User.role is their home gym's. Needs
     the queryset from UserViewSet."""
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["role"] = instance.role_here
+        # Not theirs to know until the person accepts: only the email they typed.
+        data["invited"] = instance.invited_here
+        if instance.invited_here:
+            data.update(first_name="", last_name="", is_active=False, date_joined=None)
         return data
 
 
@@ -94,6 +104,8 @@ class GymUserSerializer(_FixedFieldsMixin, _RoleAtThisGymMixin, serializers.Mode
 
     def validate_is_active(self, value):
         user, request = self.instance, self.context["request"]
+        if user.invited_here:
+            raise serializers.ValidationError("They haven't joined this gym yet, so their login isn't yours to change.")
         if value == user.is_active:
             return value
         if user.pk == request.user.pk:
@@ -109,8 +121,22 @@ class GymUserSerializer(_FixedFieldsMixin, _RoleAtThisGymMixin, serializers.Mode
 
     def update(self, instance, validated_data):
         # The view gives the role to the membership, not to the login.
-        validated_data.pop("role", None)
-        return super().update(instance, validated_data)
+        value = validated_data.get("is_active")
+        if value is None or value == instance.is_active:
+            return instance
+        with transaction.atomic():
+            # Checked again under a lock, as they may be joining another gym at
+            # this moment. Nothing else is saved, so a password they are
+            # choosing isn't put back either.
+            login = User.objects.select_for_update().get(pk=instance.pk)
+            if login.is_used_outside(self.context["request"].tenant):
+                raise serializers.ValidationError(
+                    {"is_active": ["This person has just joined another gym, so their login can't be changed here."]}
+                )
+            login.is_active = value
+            login.save(update_fields=["is_active"])
+        instance.is_active = value
+        return instance
 
 
 class OwnAccountSerializer(_FixedFieldsMixin, UserSerializer):
