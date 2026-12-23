@@ -18,18 +18,22 @@ from apps.users.constants import UserRole
 
 from .models import Invoice, InvoiceLineItem, PayrollBatch, PayRun
 from .serializers import (
+    DuplicateClassSerializer,
     InvoiceActionSerializer,
     InvoiceLineItemSerializer,
     InvoiceListSerializer,
     InvoiceSerializer,
+    ManagerInvoiceListSerializer,
     PayrollBatchSerializer,
     PayRunSerializer,
 )
 from .services import (
+    DuplicatesNotConfirmed,
     approve_invoice,
     flag_line_item_edited,
     generate_invoice_for_instructor,
     generate_invoice_pdf,
+    has_duplicate_classes,
     mark_invoice_paid,
     reject_invoice,
     submit_invoice,
@@ -52,8 +56,11 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
 
     def get_serializer_class(self):
         if self.action == "list":
-            return InvoiceListSerializer
+            return ManagerInvoiceListSerializer if self._is_manager_or_payroll() else InvoiceListSerializer
         return InvoiceSerializer
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "show_other_invoices": self._is_manager_or_payroll()}
 
     def get_permissions(self):
         current = getattr(self, "action", None)
@@ -81,6 +88,8 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
         # Instructors only ever see their own invoices.
         if not self._is_manager_or_payroll():
             qs = qs.filter(instructor_id__in=_own_staff_ids(self.request))
+        elif self.action == "list":
+            qs = qs.annotate(has_duplicate_classes=has_duplicate_classes())
         return qs
 
     def _require_owner_if_instructor(self, invoice):
@@ -111,7 +120,19 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
         serializer = InvoiceActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            updated = approve_invoice(invoice, approved_by=request.user, role=request.user.role)
+            updated = approve_invoice(
+                invoice, approved_by=request.user, role=request.user.role,
+                confirmed_duplicates=serializer.validated_data["confirmed_duplicates"],
+            )
+        except DuplicatesNotConfirmed as exc:
+            return Response(
+                {
+                    "detail": str(exc),
+                    "code": "duplicate_classes",
+                    "duplicate_classes": DuplicateClassSerializer(exc.lines, many=True).data,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(InvoiceSerializer(updated).data)

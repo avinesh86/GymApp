@@ -83,13 +83,12 @@ class NotificationViewSet(TenantScopedMixin, ReadOnlyModelViewSet):
             )
 
         from apps.cover.models import CoverOffer
-        from apps.cover.services import accept_cover_offer
+        from apps.cover.services import OfferUnavailable, accept_cover_offer
 
         try:
             offer = CoverOffer.objects.select_related("cover_request__tenant").get(
                 accept_code=accept_code,
                 cover_request__tenant=request.tenant,
-                status=CoverOffer.Status.PENDING,
             )
         except CoverOffer.DoesNotExist:
             return Response(
@@ -98,7 +97,12 @@ class NotificationViewSet(TenantScopedMixin, ReadOnlyModelViewSet):
             )
 
         ip_address = request.META.get("REMOTE_ADDR")
-        accept_cover_offer(offer, accepted_by=request.user, ip_address=ip_address)
+        try:
+            accept_cover_offer(offer, accepted_by=request.user, ip_address=ip_address)
+        except OfferUnavailable as exc:
+            return Response(
+                {"detail": str(exc), "reason": exc.reason}, status=status.HTTP_409_CONFLICT
+            )
 
         # Mark the notification as read
         now = timezone.now()

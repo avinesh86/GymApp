@@ -131,6 +131,8 @@ class TimetableEventSerializer(serializers.ModelSerializer):
 
         We trust the stored field only for the explicit operational states
         (cancelled, needs_cover) and derive the rest:
+          - counted, but still needs cover     -> needs_cover (nobody is
+                                                  confirmed as having taught it)
           - has an attendance count            -> completed
           - in the past, no count yet          -> awaiting_attendance
           - in the future, no instructor       -> unfilled
@@ -140,7 +142,7 @@ class TimetableEventSerializer(serializers.ModelSerializer):
         if obj.status == s.CANCELLED:
             return s.CANCELLED.value
         if self.get_attendance_count(obj) is not None:
-            return s.COMPLETED.value
+            return (s.NEEDS_COVER if obj.status == s.NEEDS_COVER else s.COMPLETED).value
         if obj.end_datetime and obj.end_datetime < djtz.now():
             # Display-only status — past class still owed an attendance count.
             return "awaiting_attendance"

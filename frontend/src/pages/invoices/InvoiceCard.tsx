@@ -39,7 +39,10 @@ export function InvoiceCard({ invoice, onClick }: InvoiceCardProps) {
               <p className="text-sm font-semibold text-gray-900">{invoice.invoice_number}</p>
               <p className="text-xs text-gray-500 mt-0.5">{invoice.instructor_name}</p>
             </div>
-            <Badge variant={statusConfig.variant}>{statusConfig.label}</Badge>
+            <div className="flex flex-wrap justify-end gap-1">
+              {invoice.has_duplicate_classes && <Badge variant="red">Class on another invoice</Badge>}
+              <Badge variant={statusConfig.variant}>{statusConfig.label}</Badge>
+            </div>
           </div>
 
           <p className="text-xs text-gray-400 mt-2">

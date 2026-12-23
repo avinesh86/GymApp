@@ -45,6 +45,19 @@ export async function listEventsPaginated(
   return response.data
 }
 
+export interface UncoveredClasses {
+  count: number
+  results: TimetableEvent[]
+  /** Everyone a class can be put down to. */
+  teachers: { id: number; name: string }[]
+}
+
+/** Finished classes nobody is confirmed as having taught, newest first. */
+export async function listUncoveredClasses(): Promise<UncoveredClasses> {
+  const response = await apiClient.get<UncoveredClasses>('timetable/events/uncovered/')
+  return response.data
+}
+
 export async function getEvent(id: number): Promise<TimetableEvent> {
   const response = await apiClient.get<TimetableEvent>(`timetable/events/${id}/`)
   return response.data

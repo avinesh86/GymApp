@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { Link, useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { ArrowLeft, Download, CheckCircle, XCircle, Send, DollarSign, AlertTriangle } from 'lucide-react'
@@ -8,7 +8,7 @@ import {
   getInvoice, approveInvoice, rejectInvoice, downloadInvoicePdf,
   submitInvoice, markInvoicePaid,
 } from '../../api/invoices'
-import type { InvoiceStatus } from '../../types'
+import type { DuplicateClass, InvoiceStatus } from '../../types'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
@@ -28,6 +28,21 @@ const STATUS_CONFIG: Record<InvoiceStatus, { label: string; variant: 'blue' | 'g
   cancelled:        { label: 'Cancelled',          variant: 'grey' },
 }
 
+/** Each class that is on another invoice too, and whose invoice that is. */
+function DuplicateClassList({ duplicates }: { duplicates: DuplicateClass[] }) {
+  return (
+    <ul className="mt-2 space-y-1.5">
+      {duplicates.map((d) => (
+        <li key={d.id}>
+          <span className="font-medium">{d.class_name}</span>, {d.class_time}: also on{' '}
+          <Link to={`/invoices/${d.invoice}`} className="font-medium underline">{d.invoice_number}</Link>
+          {' '}for {d.instructor_name} ({STATUS_CONFIG[d.invoice_status].label})
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function InvoiceDetailPage() {
   const gymTz = useGymTimezone()
   const { id } = useParams<{ id: string }>()
@@ -38,6 +53,7 @@ export function InvoiceDetailPage() {
 
   const [showRejectModal, setShowRejectModal] = useState(false)
   const [rejectNotes, setRejectNotes] = useState('')
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false)
   const [showPaidModal, setShowPaidModal] = useState(false)
   const [paymentDate, setPaymentDate] = useState(format(gymNow(gymTz), 'yyyy-MM-dd'))
   const [paymentReference, setPaymentReference] = useState('')
@@ -50,12 +66,23 @@ export function InvoiceDetailPage() {
   })
 
   const { mutate: approve, isPending: isApproving } = useMutation({
-    mutationFn: () => approveInvoice(invoiceId),
+    mutationFn: (confirmedDuplicates: number[]) => approveInvoice(invoiceId, confirmedDuplicates),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['invoices'] })
+      setShowDuplicatesModal(false)
       toast.success('Invoice approved')
     },
-    onError: () => toast.error('Failed to approve invoice'),
+    onError: async (err) => {
+      const response = (err as { response?: { status?: number; data?: { code?: string } } })?.response
+      if (response?.status === 409 && response.data?.code === 'duplicate_classes') {
+        // One turned up since this page loaded: show the full list to confirm.
+        await queryClient.invalidateQueries({ queryKey: ['invoices', invoiceId] })
+        setShowDuplicatesModal(true)
+        toast.error('A class on this invoice is also on another invoice. Check the list, then confirm.')
+        return
+      }
+      toast.error('Failed to approve invoice')
+    },
   })
 
   const { mutate: reject, isPending: isRejecting } = useMutation({
@@ -106,6 +133,11 @@ export function InvoiceDetailPage() {
   if (!invoice) return <p className="text-gray-500">Invoice not found</p>
 
   const statusConfig = STATUS_CONFIG[invoice.status]
+  const duplicates = invoice.duplicate_classes ?? []
+  const duplicateEvents = new Set(duplicates.map((d) => d.timetable_event))
+  const duplicateHeading = duplicateEvents.size === 1
+    ? '1 class is also on another invoice'
+    : `${duplicateEvents.size} classes are also on another invoice`
   const isManager = ['owner', 'admin', 'gym_manager', 'team_leader'].includes(role ?? '')
   // Only managers approve/reject — instructors have `invoices` access (their own)
   // but must not see approval controls. (Backend also enforces IsGymManager.)
@@ -161,7 +193,11 @@ export function InvoiceDetailPage() {
               <Button
                 size="sm"
                 leftIcon={<CheckCircle className="h-4 w-4" />}
-                onClick={() => approve()}
+                onClick={() =>
+                  invoice.status === 'submitted' && duplicates.length > 0
+                    ? setShowDuplicatesModal(true)
+                    : approve([])
+                }
                 isLoading={isApproving}
               >
                 Approve
@@ -204,6 +240,17 @@ export function InvoiceDetailPage() {
         </div>
       )}
 
+      {/* Paying for the same class twice — only managers and payroll get these */}
+      {duplicates.length > 0 && (
+        <div className="mb-4 flex gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" data-testid="duplicate-warning">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="font-semibold">{duplicateHeading}</p>
+            <DuplicateClassList duplicates={duplicates} />
+          </div>
+        </div>
+      )}
+
       {/* Line items */}
       <Card className="mb-4" padding={false}>
         <div className="px-4 py-3 border-b border-gray-100">
@@ -229,6 +276,9 @@ export function InvoiceDetailPage() {
                     {item.has_bonus && <span className="ml-1.5 text-xs text-green-600">+bonus</span>}
                     {item.has_adjustment && <span className="ml-1.5 text-xs text-orange-600">adj.</span>}
                     {item.is_flagged && <span className="ml-1.5 text-xs font-medium text-amber-600">edited</span>}
+                    {!item.is_bonus && item.timetable_event != null && duplicateEvents.has(item.timetable_event) && (
+                      <span className="ml-1.5 text-xs font-medium text-red-600">on another invoice</span>
+                    )}
                   </td>
                   <td className="px-4 py-2 text-gray-600">{item.duration_minutes}min</td>
                   <td className="px-4 py-2 text-gray-600">${item.rate_per_hour}/hr</td>
@@ -272,6 +322,31 @@ export function InvoiceDetailPage() {
           </ul>
         </Card>
       )}
+
+      {/* Confirm duplicates before the invoice goes to payroll */}
+      <Modal
+        isOpen={showDuplicatesModal}
+        onClose={() => setShowDuplicatesModal(false)}
+        title="Approve with duplicate classes?"
+        size="md"
+        footer={
+          <div className="flex justify-end gap-3">
+            <Button variant="secondary" onClick={() => setShowDuplicatesModal(false)}>Go back</Button>
+            <Button onClick={() => approve(duplicates.map((d) => d.id))} isLoading={isApproving}>
+              Confirm and approve
+            </Button>
+          </div>
+        }
+      >
+        <div className="text-sm text-gray-700">
+          <p className="font-medium">{duplicateHeading}:</p>
+          <DuplicateClassList duplicates={duplicates} />
+          <p className="mt-3">
+            Approving sends this invoice to payroll with {duplicateEvents.size === 1 ? 'that class' : 'those classes'} on
+            it, so the gym may pay twice. If it's a mistake, go back and reject the invoice instead.
+          </p>
+        </div>
+      </Modal>
 
       {/* Reject modal */}
       <Modal

@@ -36,7 +36,9 @@ def generate_invoice_for_instructor(
 ) -> Invoice:
     """
     Generates a draft invoice for an instructor by pulling all completed
-    timetable events in the period.  If a draft invoice already exists for
+    timetable events in the period.  A class still waiting for cover is left
+    off: nobody has confirmed who taught it (see cover.uncovered_classes).
+    If a draft invoice already exists for
     this period it returns that instead of creating a duplicate.
     """
     existing = Invoice.objects.filter(
@@ -61,6 +63,8 @@ def generate_invoice_for_instructor(
 
     # The period is the gym's local days: a 9am Auckland class on the 1st is
     # 20:00 UTC the day before, and belongs in this period, not the last.
+    from apps.cover.services import has_live_request
+
     period_from, period_to = local_day_bounds(instructor.tenant, period_start, period_end)
     events = TimetableEvent.objects.filter(
         tenant=instructor.tenant,
@@ -69,7 +73,7 @@ def generate_invoice_for_instructor(
         start_datetime__gte=period_from,
         start_datetime__lt=period_to,
         is_deleted=False,
-    ).select_related("class_type", "site")
+    ).exclude(has_live_request()).select_related("class_type", "site")
 
     for event in events:
         attendance_count = _get_attendance_count(event)
@@ -92,6 +96,7 @@ def generate_invoice_for_instructor(
 
         # Apply bonus rules
         _apply_bonus_rules(invoice, event, attendance_count)
+        _add_cover_bonus(invoice, event)
 
     invoice.recalculate_total()
     notifications.notify_draft_generated(invoice)
@@ -240,6 +245,78 @@ def _apply_bonus_rules(invoice: Invoice, event: TimetableEvent, attendance_count
             )
 
 
+def _add_cover_bonus(invoice: Invoice, event: TimetableEvent) -> None:
+    """Adds the bonus the cover request offered for taking this class."""
+    from apps.cover.services import cover_bonus_for
+
+    bonus = cover_bonus_for(event)
+    if bonus > 0:
+        InvoiceLineItem.objects.create(
+            tenant=invoice.tenant,
+            invoice=invoice,
+            timetable_event=event,
+            description=(
+                f"Cover bonus — {event.class_type.name} "
+                f"{format_date(event.start_datetime, event.tenant)}"
+            ),
+            quantity=Decimal("1"),
+            rate=bonus,
+            amount=bonus,
+            is_bonus=True,
+        )
+
+
+# ─── Classes on more than one invoice ─────────────────────────────────────────
+
+def _class_lines():
+    """Lines that pay for a class. Bonus lines come with a class line, so
+    counting them too would report the same class twice."""
+    return InvoiceLineItem.objects.filter(
+        is_deleted=False, is_bonus=False, timetable_event__isnull=False, invoice__is_deleted=False
+    ).filter(~models.Q(invoice__status=Invoice.Status.CANCELLED))
+
+
+def on_an_invoice() -> models.Exists:
+    """For filtering classes: is anyone being paid for it?"""
+    return models.Exists(_class_lines().filter(timetable_event=models.OuterRef("pk")))
+
+
+def duplicate_class_lines(invoice: Invoice):
+    """Lines on other invoices, anyone's, that pay for a class on this one."""
+    if invoice.status == Invoice.Status.CANCELLED:
+        return InvoiceLineItem.objects.none()
+    return (
+        _class_lines()
+        .filter(
+            tenant=invoice.tenant,
+            timetable_event__in=_class_lines().filter(invoice=invoice).values("timetable_event"),
+        )
+        .exclude(invoice=invoice)
+        .select_related("invoice__instructor", "timetable_event__class_type", "timetable_event__tenant")
+        .order_by("timetable_event__start_datetime", "pk")
+    )
+
+
+def has_duplicate_classes() -> models.Exists:
+    """`duplicate_class_lines` as a yes/no, for filtering or marking a list."""
+    elsewhere = _class_lines().filter(
+        tenant=models.OuterRef("tenant"), timetable_event=models.OuterRef("timetable_event")
+    ).filter(~models.Q(invoice=models.OuterRef("invoice")))
+    return models.Exists(
+        _class_lines().filter(models.Exists(elsewhere), invoice=models.OuterRef("pk"))
+    )
+
+
+class DuplicatesNotConfirmed(ValueError):
+    """The manager hasn't confirmed every class that is on another invoice."""
+
+    def __init__(self, lines):
+        self.lines = lines
+        super().__init__(
+            "Some classes on this invoice are also on another invoice. Check them, then confirm to approve."
+        )
+
+
 def apply_pay_rates(invoice: Invoice) -> Invoice:
     """Re-applies pay rates to all line items on a draft invoice."""
     if invoice.status != Invoice.Status.DRAFT:
@@ -290,18 +367,39 @@ def submit_invoice(invoice: Invoice, submitted_by) -> Invoice:
     return invoice
 
 
-def approve_invoice(invoice: Invoice, approved_by, role: str) -> Invoice:
+def approve_invoice(invoice: Invoice, approved_by, role: str, confirmed_duplicates=()) -> Invoice:
     """
     Advances the approval workflow one step:
     submitted -> manager_approved (records manager approver; notifies)
     manager_approved -> payroll_approved (records payroll approver; back-compat)
+
+    `confirmed_duplicates` are the ids of the other invoices' lines the manager
+    was shown and accepted. Any not among them stop the approval, so one that
+    turned up after the manager looked isn't waved through.
     """
     if invoice.status == Invoice.Status.SUBMITTED:
+        duplicates = list(duplicate_class_lines(invoice))
+        if {line.pk for line in duplicates} - set(confirmed_duplicates):
+            raise DuplicatesNotConfirmed(duplicates)
+        classes = len({line.timetable_event_id for line in duplicates})
         transition(
             invoice, Invoice.Status.MANAGER_APPROVED, approved_by,
             action="approve", role=role,
+            # The instructor can read this, so it doesn't say whose invoice.
+            notes=(
+                f"Confirmed {classes} class{'' if classes == 1 else 'es'} also on another invoice."
+                if classes else ""
+            ),
             extra_fields={"manager_approver": approved_by, "manager_approved_at": timezone.now()},
         )
+        if duplicates:
+            log_audit(
+                approved_by, "invoice.duplicates_confirmed", invoice,
+                after_data={"lines": [
+                    {"line": line.pk, "event": line.timetable_event_id, "invoice": line.invoice.invoice_number}
+                    for line in duplicates
+                ]},
+            )
         notifications.notify_manager_approved(invoice)
     elif invoice.status == Invoice.Status.MANAGER_APPROVED:
         transition(

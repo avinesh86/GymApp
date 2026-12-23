@@ -70,6 +70,28 @@ class InvoiceApprovalSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class DuplicateClassSerializer(serializers.ModelSerializer):
+    """A line on another invoice that pays for the same class. For managers and
+    payroll only: it names another instructor and their invoice."""
+
+    class_name = serializers.CharField(source="timetable_event.class_type.name")
+    class_time = serializers.SerializerMethodField()
+    invoice_number = serializers.CharField(source="invoice.invoice_number")
+    invoice_status = serializers.CharField(source="invoice.status")
+    instructor_name = serializers.CharField(source="invoice.instructor.name")
+
+    def get_class_time(self, obj):
+        return format_datetime(obj.timetable_event.start_datetime, obj.timetable_event.tenant)
+
+    class Meta:
+        model = InvoiceLineItem
+        fields = [
+            "id", "timetable_event", "class_name", "class_time",
+            "invoice", "invoice_number", "invoice_status", "instructor_name",
+        ]
+        read_only_fields = fields
+
+
 class InvoiceSerializer(serializers.ModelSerializer):
     line_items = InvoiceLineItemSerializer(many=True, read_only=True)
     approvals = InvoiceApprovalSerializer(many=True, read_only=True)
@@ -77,6 +99,15 @@ class InvoiceSerializer(serializers.ModelSerializer):
     instructor_name = serializers.CharField(source="instructor.name", read_only=True)
     class_count = serializers.SerializerMethodField()
     has_flagged_items = serializers.SerializerMethodField()
+    duplicate_classes = serializers.SerializerMethodField()
+
+    def get_duplicate_classes(self, obj):
+        # Off unless the view says the reader may see other people's invoices.
+        if not self.context.get("show_other_invoices"):
+            return []
+        from .services import duplicate_class_lines
+
+        return DuplicateClassSerializer(duplicate_class_lines(obj), many=True).data
 
     def get_class_count(self, obj):
         return obj.line_items.filter(is_deleted=False).count()
@@ -90,6 +121,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "id", "invoice_number", "instructor", "instructor_name",
             "period_start", "period_end", "status", "submitted_at",
             "total_amount", "notes", "pdf_file", "class_count", "has_flagged_items",
+            "duplicate_classes",
             "manager_approved_at", "payroll_approved_at",
             "payment_date", "payment_reference", "rejection_reason",
             "line_items", "approvals", "approval_history",
@@ -121,9 +153,23 @@ class InvoiceListSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ManagerInvoiceListSerializer(InvoiceListSerializer):
+    """Needs the queryset annotated with services.has_duplicate_classes()."""
+
+    has_duplicate_classes = serializers.BooleanField(read_only=True)
+
+    class Meta(InvoiceListSerializer.Meta):
+        fields = [*InvoiceListSerializer.Meta.fields, "has_duplicate_classes"]
+        read_only_fields = fields
+
+
 class InvoiceActionSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     reason = serializers.CharField(required=False, allow_blank=True, default="")
+    # Approving: ids of the duplicate_classes rows the manager confirmed.
+    confirmed_duplicates = serializers.ListField(
+        child=serializers.IntegerField(), required=False, default=list
+    )
 
 
 class PayrollBatchSerializer(serializers.ModelSerializer):

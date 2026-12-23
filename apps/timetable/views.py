@@ -108,6 +108,10 @@ class RecurringTimetableRuleViewSet(TenantScopedMixin, ModelViewSet):
         return Response({"created": len(created)}, status=status.HTTP_200_OK)
 
 
+# The newest finished classes shown at once; the rest follow as these are settled.
+UNCOVERED_LIMIT = 50
+
+
 class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
     serializer_class = TimetableEventSerializer
     permission_classes = [IsTeamLeader]
@@ -175,6 +179,16 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
             qs = self._filter_awaiting_attendance(qs)
         return self._scope_for_instructor(qs)
 
+    def perform_update(self, serializer):
+        # A new instructor goes through assign_instructor, so an edit settles
+        # the class's cover request the same way the Assign button does.
+        changes = serializer.validated_data
+        changed = "instructor" in changes and changes["instructor"] != serializer.instance.instructor
+        instructor = changes.pop("instructor", None)
+        super().perform_update(serializer)
+        if changed:
+            assign_instructor(serializer.instance, instructor, self.request.user)
+
     @action(detail=False, methods=["get"], url_path="week")
     def week(self, request):
         from_date_str = request.query_params.get("from")
@@ -202,6 +216,21 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
         events = self._scope_for_instructor(events)
         serializer = self.get_serializer(events, many=True)
         return Response(serializer.data)
+
+    @action(detail=False, methods=["get"], url_path="uncovered")
+    def uncovered(self, request):
+        """Finished classes nobody is confirmed as having taught. Managers name
+        who taught, or cancel the class; until then it is on nobody's invoice."""
+        from apps.cover.services import teaching_staff, uncovered_classes
+
+        classes = uncovered_classes(request.tenant)
+        return Response({
+            "count": classes.count(),
+            "results": self.get_serializer(classes[:UNCOVERED_LIMIT], many=True).data,
+            # Who could have taught them. Sent here because team leaders settle
+            # these too, and they can't open the staff list.
+            "teachers": list(teaching_staff(request.tenant).values("id", "name")),
+        })
 
     @action(detail=True, methods=["post"], url_path="assign-instructor")
     def assign_instructor_action(self, request, pk=None):

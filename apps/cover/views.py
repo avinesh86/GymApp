@@ -1,6 +1,5 @@
 import logging
 
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -22,8 +21,10 @@ from .serializers import (
     CoverRequestSerializer,
 )
 from .services import (
+    OfferUnavailable,
     accept_cover_offer,
     approve_cover_request,
+    cancel_cover_request,
     create_cover_request,
     deny_cover_request,
     dispatch_cover_offers,
@@ -193,18 +194,14 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from .state import transition
-
-        transition(
-            cover_request,
-            CoverRequest.Status.CANCELLED,
-            request.user,
-            extra_fields={
-                "cancellation_reason": reason,
-                "cancelled_at": timezone.now(),
-                "cancelled_by": request.user,
-            },
-        )
+        try:
+            cancel_cover_request(cover_request, request.user, reason)
+        except ValueError:
+            # Already closed some other way: expired, or accepted a moment ago.
+            return Response(
+                {"detail": "This request is already closed, so it can't be cancelled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         logger.info("Cover request %s cancelled by %s: %s", cover_request.pk, request.user.pk, reason)
         return Response(CoverRequestSerializer(cover_request).data)
 
@@ -241,6 +238,7 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 offer,
                 accepted_by=request.user,
                 ip_address=request.META.get("REMOTE_ADDR"),
+                allow_ended=True,
             )
         except ValueError as exc:
             # Raised when the offer is no longer pending — usually because
@@ -256,9 +254,12 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
         cover_request = self.get_object()
         staff_ids = request.data.get("staff_ids")
         tier = int(request.data.get("tier", 1))
-        offers = dispatch_cover_offers(
-            cover_request, created_by=request.user, staff_ids=staff_ids, tier=tier
-        )
+        try:
+            offers = dispatch_cover_offers(
+                cover_request, created_by=request.user, staff_ids=staff_ids, tier=tier
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"offers_sent": len(offers)}, status=status.HTTP_200_OK)
 
 
@@ -308,7 +309,12 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
                 {"detail": "No pending cover offer for you on this class."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        accept_cover_offer(offer, accepted_by=request.user, ip_address=request.META.get("REMOTE_ADDR"))
+        try:
+            accept_cover_offer(offer, accepted_by=request.user, ip_address=request.META.get("REMOTE_ADDR"))
+        except OfferUnavailable as exc:
+            return Response(
+                {"detail": str(exc), "reason": exc.reason}, status=status.HTTP_409_CONFLICT
+            )
         return Response({"detail": "Cover accepted successfully."})
 
     @action(detail=False, methods=["post"], url_path="accept-by-code", permission_classes=[])
@@ -319,15 +325,16 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
         code = serializer.validated_data["accept_code"].upper()
 
         try:
-            offer = CoverOffer.objects.select_related("cover_request__tenant").get(
-                accept_code=code,
-                status=CoverOffer.Status.PENDING,
-                is_deleted=False,
+            offer = CoverOffer.objects.select_related("cover_request__timetable_event").get(
+                accept_code=code, is_deleted=False
             )
         except CoverOffer.DoesNotExist:
             return Response({"detail": "Invalid or expired accept code."}, status=404)
 
         ip_address = request.META.get("REMOTE_ADDR")
         accepted_by = request.user if request.user.is_authenticated else None
-        accept_cover_offer(offer, accepted_by=accepted_by, ip_address=ip_address)
+        try:
+            accept_cover_offer(offer, accepted_by=accepted_by, ip_address=ip_address)
+        except OfferUnavailable as exc:
+            return Response({"detail": str(exc), "reason": exc.reason}, status=404)
         return Response({"detail": "Cover accepted successfully."})

@@ -559,6 +559,7 @@ function ManageTab({
       assignInstructor(event.id, selectedInstructor ? Number(selectedInstructor) : null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
+      queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       toast.success(selectedInstructor ? 'Instructor updated' : 'Instructor unassigned')
     },
     onError: () => toast.error('Failed to update assignment'),
@@ -568,6 +569,8 @@ function ManageTab({
     mutationFn: () => createCoverRequest({ timetable_event: event.id, urgency: 'high' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
+      // The class now needs cover, so the timetable is stale too.
+      queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Cover request created')
       onClose()
     },
@@ -597,6 +600,7 @@ function ManageTab({
     mutationFn: () => cancelEvent(event.id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
+      queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       toast.success('Class cancelled')
       onClose()
     },

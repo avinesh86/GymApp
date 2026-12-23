@@ -132,8 +132,14 @@ export function CoverOpportunityCard({ event }: { event: TimetableEvent }) {
       toast.success("Cover accepted — you're on!")
     },
     onError: (err) => {
-      const status = (err as { response?: { status?: number } })?.response?.status
-      toast.error(status === 404 ? 'No cover offer for you on this class yet' : 'Failed to accept cover')
+      const response = (err as { response?: { status?: number; data?: { detail?: string } } })?.response
+      if (response?.status === 409) {
+        // Cancelled or taken since the calendar loaded: say so and take it off.
+        toast.error(response.data?.detail ?? 'This cover is no longer available')
+        queryClient.invalidateQueries({ queryKey: ['instructor-calendar'] })
+        return
+      }
+      toast.error(response?.status === 404 ? 'No cover offer for you on this class yet' : 'Failed to accept cover')
     },
   })
 

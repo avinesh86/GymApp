@@ -15,6 +15,7 @@ import {
 import type { CoverRequest, CoverOffer, CoverCandidate } from '../../types'
 import { CoverRequestCard } from './CoverRequestCard'
 import { CreateCoverRequestModal } from './CreateCoverRequestModal'
+import { UncoveredClassesPanel } from './UncoveredClassesPanel'
 import { PageHeader } from '../../components/shared/PageHeader'
 import { PageSpinner } from '../../components/ui/Spinner'
 import { Button } from '../../components/ui/Button'
@@ -245,6 +246,8 @@ export function CoverBoardPage() {
         }
       />
 
+      <UncoveredClassesPanel />
+
       {/* Filters */}
       <div className="flex gap-2 mb-6">
         <select
@@ -365,6 +368,9 @@ export function CoverBoardPage() {
                     <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
                     <p className="text-sm font-medium text-gray-800">
                       Why are you cancelling this request?
+                      <span className="block font-normal text-gray-500">
+                        Anyone it was offered to will no longer be able to accept it.
+                      </span>
                     </p>
                   </div>
                   <textarea

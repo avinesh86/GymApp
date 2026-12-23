@@ -12,7 +12,8 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { format, isToday, parseISO } from 'date-fns'
-import { listEvents } from '../api/timetable'
+import { listEvents, listUncoveredClasses } from '../api/timetable'
+import { UNCOVERED_KEY } from './cover/UncoveredClassesPanel'
 import { useGymTimezone } from '../hooks/useGymTimezone'
 import { gymNow, gymToday } from '../lib/gymTime'
 import { listAttendance } from '../api/attendance'
@@ -276,6 +277,15 @@ export function DashboardPage() {
     enabled: isManagerial,
   })
 
+  // The roles that can say who taught a class.
+  const canSettleClasses = !!user && ['owner', 'admin', 'gym_manager', 'team_leader'].includes(user.role)
+  const { data: uncovered } = useQuery({
+    queryKey: UNCOVERED_KEY,
+    queryFn: listUncoveredClasses,
+    enabled: canSettleClasses,
+  })
+  const uncoveredCount = uncovered?.count ?? 0
+
   const isLoading = eventsLoading || attendanceLoading || coverLoading || invoicesLoading
 
   if (isLoading) return <PageSpinner />
@@ -300,6 +310,24 @@ export function DashboardPage() {
 
   return (
     <div className="max-w-6xl mx-auto">
+      {uncoveredCount > 0 && (
+        <button
+          onClick={() => navigate('/cover')}
+          className="mb-4 flex w-full items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-left text-sm text-red-800 hover:bg-red-100 transition-colors"
+        >
+          <AlertTriangle className="h-5 w-5 shrink-0" />
+          <span className="flex-1">
+            <span className="font-semibold">
+              {uncoveredCount === 1
+                ? '1 finished class has no confirmed instructor.'
+                : `${uncoveredCount} finished classes have no confirmed instructor.`}
+            </span>{' '}
+            Nobody will be paid until you say who taught.
+          </span>
+          <ChevronRight className="h-4 w-4 shrink-0" />
+        </button>
+      )}
+
       {/* Stats row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard

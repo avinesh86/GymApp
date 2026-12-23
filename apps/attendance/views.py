@@ -14,13 +14,13 @@ from .serializers import AttendanceRecordSerializer
 
 # Statuses that an attendance count closes out into COMPLETED. Recording a count
 # is the signal a class actually ran, so it completes the class regardless of
-# whether it was still scheduled, flagged unfilled (no instructor), or in
-# needs_cover — previously only SCHEDULED transitioned, leaving recorded classes
-# stuck showing 'Awaiting Attendance'.
+# whether it was still scheduled or flagged unfilled (no instructor).
+# Not NEEDS_COVER: completing it would put the class on the invoice of the
+# instructor who was away. It stays on the managers' list of uncovered classes
+# until one of them says who taught it.
 _OPEN_STATUSES = {
     TimetableEvent.Status.SCHEDULED,
     TimetableEvent.Status.UNFILLED,
-    TimetableEvent.Status.NEEDS_COVER,
 }
 
 

@@ -1,15 +1,18 @@
 import logging
 
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from apps.core.audit import log_audit
 from apps.core.timezones import to_tenant_local
 from apps.staff.models import StaffAvailability, StaffClassTypeCapability, StaffProfile
 from apps.timetable.models import TimetableEvent
+from apps.timetable.services import status_once_staffed
 
 from . import notifications
 from .models import Absence, CoverOffer, CoverRequest, CoverResponse
-from .state import transition, urgency_for_hours
+from .state import ACTIVE_STATUSES, UNFILLED_STATUSES, transition, urgency_for_hours
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +138,17 @@ def _get_time_band(hour: int) -> str:
     return "evening"
 
 
+# The staff roles that teach classes, and so can cover one.
+TEACHING_ROLES = ("instructor", "team_leader")
+
+
+def teaching_staff(tenant):
+    """Everyone active who could be put down as having taught a class."""
+    return StaffProfile.objects.filter(
+        tenant=tenant, is_deleted=False, status=StaffProfile.Status.ACTIVE, role__in=TEACHING_ROLES
+    ).order_by("name")
+
+
 def is_eligible_for_cover(instructor: StaffProfile, event: TimetableEvent, absent_staff_id=None) -> bool:
     """Hard eligibility gate (doc: qualification + role + active + not the absentee).
 
@@ -143,7 +157,7 @@ def is_eligible_for_cover(instructor: StaffProfile, event: TimetableEvent, absen
     """
     if instructor.status != StaffProfile.Status.ACTIVE:
         return False
-    if instructor.role not in ("instructor", "team_leader"):
+    if instructor.role not in TEACHING_ROLES:
         return False
     if absent_staff_id and instructor.pk == absent_staff_id:
         return False
@@ -164,7 +178,7 @@ def score_instructor_for_cover(instructor: StaffProfile, event: TimetableEvent, 
     """
     if instructor.status != StaffProfile.Status.ACTIVE:
         return None
-    if instructor.role not in ("instructor", "team_leader"):
+    if instructor.role not in TEACHING_ROLES:
         return None
     if absent_staff_id and instructor.pk == absent_staff_id:
         return None
@@ -315,6 +329,8 @@ def send_cover_offers(cover_request: CoverRequest, created_by, tier: int = 1) ->
 
 def dispatch_cover_offers(cover_request: CoverRequest, created_by, staff_ids: list | None = None, tier: int = 1) -> list:
     """Manual dispatch: offer to a manager-chosen set of staff, or fall back to a tier."""
+    if cover_request.status not in UNFILLED_STATUSES:
+        raise ValueError("Offers can only be sent while a request is open.")
     if staff_ids:
         event = cover_request.timetable_event
         absent_staff_id = _absent_staff_id(cover_request)
@@ -366,47 +382,243 @@ def escalate_cover_request(cover_request_id: int, next_tier: int):
         notifications.notify_admins_unfilled(cover_request)
 
 
-def accept_cover_offer(cover_offer: CoverOffer, accepted_by, ip_address=None) -> CoverOffer:
+class OfferUnavailable(ValueError):
+    """The offer can't be accepted any more. `reason` is for the caller to act
+    on; the message is written for the person who tried."""
+
+    MESSAGES = {
+        "already_accepted": "This cover has already been accepted.",
+        "filled": "Someone else is already covering this class.",
+        "expired": "This cover offer has expired.",
+        "cancelled": "Cover is no longer needed for this class.",
+        "ended": "This class has already finished. Ask your manager to record who taught it.",
+    }
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(self.MESSAGES[reason])
+
+
+def _why_unavailable(offer: CoverOffer, *, allow_ended: bool) -> str | None:
+    """Why this offer can't be accepted, or None when it still can.
+
+    Reads the request and the class as well as the offer: an offer whose
+    request or class was cancelled must stay closed even if it was never
+    marked expired itself.
+    """
+    request = offer.cover_request
+    event = request.timetable_event
+    if offer.status == CoverOffer.Status.ACCEPTED:
+        return "already_accepted"
+    if event.is_deleted or event.status == TimetableEvent.Status.CANCELLED:
+        return "cancelled"
+    if request.status == S.ACCEPTED:
+        return "filled"
+    if request.is_deleted or request.status not in UNFILLED_STATUSES:
+        return "cancelled"
+    if offer.is_deleted or offer.status != CoverOffer.Status.PENDING:
+        return "expired"
+    if event.end_datetime <= timezone.now() and not allow_ended:
+        return "ended"
+    return None
+
+
+def accept_cover_offer(
+    cover_offer: CoverOffer, accepted_by, ip_address=None, *, allow_ended: bool = False
+) -> CoverOffer:
     """
     Accepts a cover offer: assigns the cover instructor (retaining the original
-    as SUB), closes the request, expires sibling offers, and audits the response.
+    as SUB), closes the class's requests, expires sibling offers, and audits the
+    response. Raises OfferUnavailable, changing nothing, when it can't be taken.
+
+    `allow_ended` is for managers recording who covered a class that has
+    finished; nobody else can add themselves to one, because it adds to their pay.
     """
-    if cover_offer.status != CoverOffer.Status.PENDING:
-        raise ValueError(f"Cover offer {cover_offer.pk} is not in PENDING state.")
+    with transaction.atomic():
+        # Locked and re-read: a manager may be cancelling this same request.
+        # The class is always locked before its requests, here and everywhere
+        # else that settles cover, so two of them can't wait on each other.
+        event = TimetableEvent.objects.select_for_update().get(
+            pk=cover_offer.cover_request.timetable_event_id
+        )
+        cover_request = CoverRequest.objects.select_for_update().get(pk=cover_offer.cover_request_id)
+        cover_offer.refresh_from_db()
+        cover_request.timetable_event = event
+        cover_offer.cover_request = cover_request
 
-    cover_request = cover_offer.cover_request
-    event = cover_request.timetable_event
+        reason = _why_unavailable(cover_offer, allow_ended=allow_ended)
+        if reason:
+            raise OfferUnavailable(reason)
 
-    # Retain who was originally scheduled, so the timetable can show "SUB: <name>".
-    if event.original_instructor_id is None and event.instructor_id and event.instructor_id != cover_offer.staff_id:
-        event.original_instructor = event.instructor
-    event.instructor = cover_offer.staff
-    event.status = TimetableEvent.Status.SCHEDULED
-    event.save(update_fields=["instructor", "original_instructor", "status", "updated_at"])
+        # Retain who was originally scheduled, so the timetable can show "SUB: <name>".
+        if event.original_instructor_id is None and event.instructor_id and event.instructor_id != cover_offer.staff_id:
+            event.original_instructor = event.instructor
+        event.instructor = cover_offer.staff
+        event.status = status_once_staffed(event)
+        event.save(update_fields=["instructor", "original_instructor", "status", "updated_at"])
 
-    cover_offer.status = CoverOffer.Status.ACCEPTED
-    cover_offer.responded_at = timezone.now()
-    cover_offer.save(update_fields=["status", "responded_at", "updated_at"])
+        cover_offer.status = CoverOffer.Status.ACCEPTED
+        cover_offer.responded_at = timezone.now()
+        cover_offer.save(update_fields=["status", "responded_at", "updated_at"])
 
-    transition(
-        cover_request,
-        S.ACCEPTED,
-        accepted_by,
-        extra_fields={"accepted_by": cover_offer.staff, "accepted_at": timezone.now()},
-    )
+        transition(
+            cover_request,
+            S.ACCEPTED,
+            accepted_by,
+            extra_fields={"accepted_by": cover_offer.staff, "accepted_at": timezone.now()},
+        )
+        _expire_pending_offers(cover_request)
+        # The class can have been asked about twice; it only needs covering once.
+        for other in _live_requests(event):
+            _close_request(other, accepted_by, "Covered through another request for this class.")
 
-    CoverOffer.objects.filter(
-        cover_request=cover_request,
-        status=CoverOffer.Status.PENDING,
-    ).exclude(pk=cover_offer.pk).update(
-        status=CoverOffer.Status.EXPIRED,
-        responded_at=timezone.now(),
-    )
+        CoverResponse.objects.create(cover_offer=cover_offer, action="accept", ip_address=ip_address)
+        log_audit(accepted_by, "accept_cover_offer", cover_offer)
 
-    CoverResponse.objects.create(cover_offer=cover_offer, action="accept", ip_address=ip_address)
-    log_audit(accepted_by, "accept_cover_offer", cover_offer)
     notifications.notify_cover_accepted(cover_offer)
     return cover_offer
+
+
+# ─── Closing requests ─────────────────────────────────────────────────────────
+
+def _live_requests(event: TimetableEvent) -> list:
+    """The class's requests still being worked on, locked for this transaction."""
+    return list(
+        CoverRequest.objects.select_for_update().filter(
+            timetable_event=event, is_deleted=False, status__in=ACTIVE_STATUSES
+        )
+    )
+
+
+def _expire_pending_offers(cover_request: CoverRequest) -> None:
+    CoverOffer.objects.filter(
+        cover_request=cover_request, status=CoverOffer.Status.PENDING
+    ).update(status=CoverOffer.Status.EXPIRED, responded_at=timezone.now())
+
+
+def _close_request(cover_request: CoverRequest, actor, reason: str) -> None:
+    """Cancel a request and stop its offers, without touching the class."""
+    transition(
+        cover_request,
+        S.CANCELLED,
+        actor,
+        extra_fields={
+            "cancellation_reason": reason,
+            "cancelled_at": timezone.now(),
+            "cancelled_by": actor,
+        },
+    )
+    _expire_pending_offers(cover_request)
+
+
+def cancel_cover_request(cover_request: CoverRequest, actor, reason: str) -> CoverRequest:
+    """Cancel a request: its offers stop, and an upcoming class goes back to how
+    it was before cover was asked for.
+
+    A class that has finished keeps needing cover: cancelling the request
+    doesn't say who taught it, and the instructor who was away would be paid.
+    """
+    with transaction.atomic():
+        event = TimetableEvent.objects.select_for_update().get(pk=cover_request.timetable_event_id)
+        locked = CoverRequest.objects.select_for_update().get(pk=cover_request.pk)
+        _close_request(locked, actor, reason)
+        if (
+            event.status == TimetableEvent.Status.NEEDS_COVER
+            and event.end_datetime > timezone.now()
+            and not _live_requests(event)
+        ):
+            event.status = (
+                TimetableEvent.Status.SCHEDULED if event.instructor_id else TimetableEvent.Status.UNFILLED
+            )
+            event.save(update_fields=["status", "updated_at"])
+    cover_request.refresh_from_db()
+    return cover_request
+
+
+def close_requests_for_cancelled_class(event: TimetableEvent, actor) -> None:
+    for cover_request in _live_requests(event):
+        _close_request(cover_request, actor, "The class was cancelled.")
+
+
+def settle_requests_on_assignment(event: TimetableEvent, instructor: StaffProfile, actor) -> None:
+    """A manager named who is teaching, so the class's live requests are settled.
+
+    Called before the class is saved with `instructor`. Someone new is recorded
+    as the cover, with the original kept as SUB; naming the person already on
+    the class means cover wasn't needed after all.
+    """
+    live = _live_requests(event)
+    if not live:
+        return
+    if instructor.pk == event.instructor_id:
+        for cover_request in live:
+            _close_request(cover_request, actor, "The original instructor taught the class.")
+        return
+    if event.original_instructor_id is None and event.instructor_id:
+        event.original_instructor_id = event.instructor_id
+    # The latest request is the one being answered; any older ones are repeats.
+    answered = max(live, key=lambda r: r.pk)
+    transition(
+        answered,
+        S.ACCEPTED,
+        actor,
+        extra_fields={"accepted_by": instructor, "accepted_at": timezone.now()},
+    )
+    _expire_pending_offers(answered)
+    for cover_request in live:
+        if cover_request.pk != answered.pk:
+            _close_request(cover_request, actor, "Covered through another request for this class.")
+
+
+# ─── Who taught, and what cover pays ──────────────────────────────────────────
+
+def has_live_request() -> Exists:
+    """For filtering classes: is someone still being looked for?"""
+    return Exists(
+        CoverRequest.objects.filter(
+            timetable_event=OuterRef("pk"), is_deleted=False, status__in=ACTIVE_STATUSES
+        )
+    )
+
+
+def uncovered_classes(tenant):
+    """Finished classes where nobody is confirmed as having taught, newest first.
+
+    They are never invoiced: a manager either names who taught or cancels the
+    class. Ones invoiced before that rule came in are left out, as they are
+    already paid for.
+    """
+    from apps.invoices.services import on_an_invoice
+
+    return (
+        TimetableEvent.objects.filter(
+            tenant=tenant, is_deleted=False, end_datetime__lt=timezone.now()
+        )
+        .exclude(status=TimetableEvent.Status.CANCELLED)
+        .filter(
+            Q(instructor__isnull=True)
+            | Q(status=TimetableEvent.Status.NEEDS_COVER)
+            | has_live_request()
+        )
+        .exclude(on_an_invoice())
+        .select_related("class_type", "site", "instructor", "original_instructor", "attendance_record")
+        .order_by("-start_datetime")
+    )
+
+
+def cover_bonus_for(event: TimetableEvent):
+    """The bonus offered for covering this class, owed to whoever covered it.
+
+    Zero when the original instructor ended up teaching.
+    """
+    if event.instructor_id is None or event.instructor_id == event.original_instructor_id:
+        return 0
+    accepted = (
+        CoverRequest.objects.filter(timetable_event=event, is_deleted=False, status=S.ACCEPTED)
+        .order_by("-accepted_at", "-pk")
+        .first()
+    )
+    return accepted.bonus_amount if accepted else 0
 
 
 def process_whatsapp_cover_reply(phone_number: str, message_body: str, tenant) -> dict:
@@ -432,5 +644,8 @@ def process_whatsapp_cover_reply(phone_number: str, message_body: str, tenant) -
     if consent is None:
         return {"success": False, "message": "Phone number not recognised for this staff member."}
 
-    accept_cover_offer(offer, accepted_by=offer.staff.created_by)
+    try:
+        accept_cover_offer(offer, accepted_by=offer.staff.created_by)
+    except OfferUnavailable as exc:
+        return {"success": False, "message": str(exc)}
     return {"success": True, "message": f"Cover accepted for {offer.cover_request.timetable_event}."}

@@ -18,7 +18,8 @@ S = CoverRequest.Status
 # status -> set of statuses it may move to.
 ALLOWED: dict[str, set[str]] = {
     S.DRAFT: {S.PENDING_APPROVAL, S.OPEN, S.CANCELLED},
-    S.PENDING_APPROVAL: {S.OPEN, S.DENIED, S.CANCELLED},
+    # Accepted straight from pending: a manager put someone on the class themselves.
+    S.PENDING_APPROVAL: {S.OPEN, S.DENIED, S.ACCEPTED, S.CANCELLED},
     S.DENIED: {S.OPEN, S.CANCELLED},
     S.OPEN: {S.OFFERED, S.CRITICAL, S.ACCEPTED, S.CANCELLED, S.EXPIRED},
     S.OFFERED: {S.OFFERED, S.CRITICAL, S.ACCEPTED, S.CANCELLED, S.EXPIRED},
