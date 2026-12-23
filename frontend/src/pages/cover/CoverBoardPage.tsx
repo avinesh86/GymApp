@@ -162,6 +162,16 @@ function classHasFinished(request: CoverRequest): boolean {
   return !!end && new Date(end) <= new Date()
 }
 
+function whatDenyingDoes(request: CoverRequest): string {
+  const { class_type_name: className, instructor_name: instructor } = request.event_detail
+  if (request.already_covered) {
+    return `${instructor ?? 'Someone'} is already covering ${className}, so the class itself won't change.`
+  }
+  if (!instructor) return `${className} already has no instructor. It stays that way until you assign one.`
+  return `${instructor} will be taken off ${className}, and it will have no instructor until you assign one. ` +
+    'They are only paid for it if you put them back on.'
+}
+
 export function CoverBoardPage() {
   const queryClient = useQueryClient()
   const failed = useCoverActionFailed()
@@ -232,11 +242,15 @@ export function CoverBoardPage() {
   })
 
   const { mutate: deny, isPending: isDenying } = useMutation({
-    mutationFn: (requestId: number) => denyCoverRequest(requestId, ''),
-    onSuccess: () => {
+    mutationFn: (request: CoverRequest) => denyCoverRequest(request.id, ''),
+    onSuccess: (_, request) => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
-      toast.success('Cover request denied. The class has no instructor until you assign one.')
+      toast.success(
+        request.already_covered
+          ? 'Cover request denied'
+          : 'Cover request denied. The class has no instructor until you assign one.'
+      )
     },
     onError: (err) => failed(err, 'Failed to deny cover request'),
     onSettled: () => setDenying(null),
@@ -319,14 +333,9 @@ export function CoverBoardPage() {
       <ConfirmDialog
         isOpen={!!denying}
         onClose={() => setDenying(null)}
-        onConfirm={() => denying && deny(denying.id)}
+        onConfirm={() => denying && deny(denying)}
         title="Deny this cover request?"
-        message={
-          denying
-            ? `${denying.original_instructor_name ?? 'The instructor'} will be taken off ${denying.event_detail.class_type_name}, ` +
-              'and it will have no instructor until you assign one. They are only paid for it if you put them back on.'
-            : ''
-        }
+        message={denying ? whatDenyingDoes(denying) : ''}
         confirmLabel="Deny request"
         cancelLabel="Go back"
         isLoading={isDenying}

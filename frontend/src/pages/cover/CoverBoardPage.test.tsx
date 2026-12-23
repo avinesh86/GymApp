@@ -14,7 +14,7 @@ const request = {
   id: 3, status: 'pending_approval', urgency: 'high', bonus_amount: '20.00', bonus_approved: true,
   original_instructor_name: 'Alex Away', notes: '', offers: [], created_at: '2026-06-01T00:00:00Z',
   event_detail: {
-    id: 7, class_type_name: 'Spin', site_name: 'Main', date: '2026-06-09', start_time: '08:00', end_time: '09:00',
+    id: 7, class_type_name: 'Spin', instructor_name: 'Alex Away', site_name: 'Main', date: '2026-06-09', start_time: '08:00', end_time: '09:00',
     start_datetime: '2026-06-08T20:00:00Z', end_datetime: '2026-06-08T21:00:00Z',
   },
 }
@@ -39,6 +39,16 @@ describe('CoverBoardPage', () => {
     expect(screen.getByText(/Alex Away will be taken off/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Deny request' }))
     await waitFor(() => expect(denyCoverRequest).toHaveBeenCalledWith(3, ''))
+  })
+
+  it.each([
+    ['names who is on the class now, not who was first', { instructor_name: 'Bea Cover' }, {}, /Bea Cover will be taken off/],
+    ['says so when nobody is on it', { instructor_name: null }, {}, /already has no instructor/],
+    ['says so when it is covered', { instructor_name: 'Bea Cover' }, { already_covered: true }, /Bea Cover is already covering/],
+  ])('%s', async (_, detail, overrides, message) => {
+    renderBoard({ ...overrides, event_detail: { ...request.event_detail, ...detail } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Deny' }))
+    expect(screen.getByText(message)).toBeInTheDocument()
   })
 
   it('adds the bonus for a finished class only when ticked', async () => {

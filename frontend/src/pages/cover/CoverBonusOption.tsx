@@ -5,6 +5,8 @@ interface CoverBonusOptionProps {
   checked: boolean
   onChange: (checked: boolean) => void
   disabled?: boolean
+  /** They took the class on beforehand, so there is nothing to choose. */
+  isEarned?: boolean
   /** Which class it is for, when several are on screen. */
   classLabel?: string
 }
@@ -13,7 +15,10 @@ interface CoverBonusOptionProps {
  * Lets a manager add the cover bonus for a class that has already finished.
  * It isn't added by itself then: the bonus is for taking a class on beforehand.
  */
-export function CoverBonusOption({ amount, checked, onChange, disabled, classLabel }: CoverBonusOptionProps) {
+export function CoverBonusOption({ amount, checked, onChange, disabled, isEarned, classLabel }: CoverBonusOptionProps) {
+  if (isEarned) {
+    return <p className="py-2 text-sm text-gray-700">Their ${Number(amount).toFixed(2)} cover bonus is included.</p>
+  }
   const text = `Add the $${Number(amount).toFixed(2)} cover bonus`
   return (
     <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-gray-700">

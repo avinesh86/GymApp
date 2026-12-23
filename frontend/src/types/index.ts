@@ -252,6 +252,8 @@ export interface CoverRequest {
   bonus_amount: string | null
   /** False when a manager left the bonus off a class recorded afterwards. */
   bonus_approved?: boolean
+  /** Another request for this class was accepted since this one was raised. */
+  already_covered?: boolean
   status: CoverRequestStatus
   notes: string
   approved_at?: string | null

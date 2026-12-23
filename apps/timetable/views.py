@@ -256,9 +256,9 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
     @action(detail=True, methods=["get"], url_path="cover-bonus")
     def cover_bonus(self, request, pk=None):
         """The bonus a manager can add when recording who covered this class."""
-        from apps.cover.services import cover_bonus_available
+        from apps.cover.services import cover_bonus_on_offer
 
-        return Response({"amount": cover_bonus_available(self.get_object())})
+        return Response(cover_bonus_on_offer(self.get_object()))
 
     @action(detail=True, methods=["post"], url_path="assign-instructor")
     def assign_instructor_action(self, request, pk=None):

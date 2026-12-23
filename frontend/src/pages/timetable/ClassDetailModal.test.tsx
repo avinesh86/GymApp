@@ -188,7 +188,7 @@ describe('recording who covered a finished class', () => {
   }
 
   beforeEach(() => {
-    vi.mocked(getCoverBonus).mockResolvedValue(20)
+    vi.mocked(getCoverBonus).mockResolvedValue({ amount: 20, earnedBy: null })
     vi.mocked(assignInstructor).mockResolvedValue({} as never)
     vi.mocked(listStaff).mockResolvedValue({ results: [
       { id: 1, first_name: 'Alex', last_name: 'Away' }, { id: 2, first_name: 'Cam', last_name: 'Cover' },
@@ -204,6 +204,16 @@ describe('recording who covered a finished class', () => {
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Add the $20.00 cover bonus' }))
     await userEvent.click(screen.getByRole('button', { name: 'Update Assignment' }))
     await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(42, 2, true))
+  })
+
+  it('does not ask about a bonus that was earned beforehand', async () => {
+    vi.mocked(getCoverBonus).mockResolvedValue({ amount: 20, earnedBy: 2 })
+    renderModal(makeEvent({ ...finished, status: 'completed' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Manage' }))
+    await screen.findByRole('option', { name: 'Cam Cover' })
+    await userEvent.selectOptions(screen.getByLabelText('Assign Instructor'), 'Cam Cover')
+    expect(await screen.findByText('Their $20.00 cover bonus is included.')).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   })
 
   it('can confirm the person already on it', async () => {

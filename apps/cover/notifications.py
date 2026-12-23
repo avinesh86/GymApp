@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 
+from django.utils import timezone
+
 from apps.core.timezones import format_datetime
 from apps.notifications.models import Notification
 from apps.staff.models import StaffProfile
@@ -52,14 +54,19 @@ def notify_request_denied(cover_request, taken_off) -> None:
     if not taken_off.user:
         return
     reason = f" Reason: {cover_request.cancellation_reason}" if cover_request.cancellation_reason else ""
+    event = cover_request.timetable_event
+    if event.end_datetime > timezone.now():
+        what_next = "You're only teaching it if a manager puts you back on."
+    else:
+        what_next = "You're only paid for it if a manager confirms you taught it."
     Notification.objects.create(
         tenant=cover_request.tenant,
         recipient=taken_off.user,
         notification_type=Notification.NotificationType.SYSTEM,
         title="Cover request denied",
         body=(
-            f"Your cover request for {_event_label(cover_request.timetable_event)} was denied, and you've been "
-            f"taken off the class. You're only teaching it if a manager puts you back on.{reason}"
+            f"Your cover request for {_event_label(event)} was denied, and you've been "
+            f"taken off the class. {what_next}{reason}"
         ),
         related_object_type="cover_request",
         related_object_id=str(cover_request.pk),

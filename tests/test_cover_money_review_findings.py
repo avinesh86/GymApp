@@ -180,6 +180,21 @@ class TestCancellingAndDenying:
         assert request.status == R.CANCELLED
         assert not CoverOffer.objects.filter(cover_request=request, staff=other).exists()
 
+    def test_denying_a_leftover_repeat_leaves_the_cover_on_the_class(self, manager_api, upcoming, instructor_b, manager_user):
+        """Before this release, accepting one request left a repeat of it open."""
+        repeat = services.create_cover_request(upcoming, None, manager_user, initial_status=R.PENDING_APPROVAL)
+        _, offer = _offered(upcoming, instructor_b, manager_user)
+        services.accept_cover_offer(offer, accepted_by=manager_user)
+        CoverRequest.objects.filter(pk=repeat.pk).update(status=R.PENDING_APPROVAL)
+        url = f"/api/v1/cover/requests/{repeat.pk}/"
+        assert manager_api.get(url).data["already_covered"] is True
+
+        assert manager_api.post(f"{url}deny/", {}, format="json").status_code == 200
+
+        upcoming.refresh_from_db()
+        assert (upcoming.status, upcoming.instructor_id) == (E.SCHEDULED, instructor_b.pk)
+        assert not Notification.objects.filter(title="Cover request denied").exists()
+
 
 class TestBonusGoesToTheRightPerson:
     def _taught(self, event):
@@ -797,6 +812,23 @@ class TestTheBonusChoice:
         assert ended.instructor_id != instructor_b.pk
         assert _assign(api, ended, instructor_b).status_code == 200
 
+    @pytest.mark.parametrize("by_mistake", ["someone else", "nobody"])
+    def test_correcting_a_mistake_keeps_a_bonus_earned_beforehand(self, manager_api, upcoming, instructor_b, manager_user, rates, by_mistake):
+        c = StaffProfileFactory(tenant=upcoming.tenant, email="c@test.com")
+        _, offer = _offered(upcoming, instructor_b, manager_user, bonus=Decimal("20"))
+        services.accept_cover_offer(offer, accepted_by=manager_user)
+        TestBonusGoesToTheRightPerson()._taught(upcoming)
+        CoverRequest.objects.update(accepted_at=timezone.now() - timedelta(days=3))
+        _attendance(manager_api, upcoming)
+        _assign(manager_api, upcoming, c if by_mistake == "someone else" else None)
+        # The screens don't ask about a bonus that is paid either way.
+        offered = manager_api.get(f"/api/v1/timetable/events/{upcoming.pk}/cover-bonus/").data
+        assert offered["earned_by"] == instructor_b.pk
+
+        _assign(manager_api, upcoming, instructor_b)
+
+        assert _invoice(instructor_b).total_amount == Decimal("70.00")
+
 
 def test_renaming_a_bonus_line_does_not_add_it_again(tenant, manager_api, upcoming, instructor_b, manager_user, rates):
     _, offer = _offered(upcoming, instructor_b, manager_user, bonus=Decimal("20"))
@@ -808,3 +840,20 @@ def test_renaming_a_bonus_line_does_not_add_it_again(tenant, manager_api, upcomi
         f"/api/v1/invoices/{draft.pk}/line-items/{line.pk}/", {"description": "Thanks"}, format="json"
     )
     assert _invoice(instructor_b).total_amount == Decimal("70.00")
+
+
+@pytest.mark.parametrize("changed, total", [("amount", "75.00"), ("removed", "50.00")])
+def test_renaming_the_class_type_does_not_bring_a_changed_bonus_back(manager_api, upcoming, instructor_b, manager_user, rates, changed, total):
+    _, offer = _offered(upcoming, instructor_b, manager_user, bonus=Decimal("20"))
+    services.accept_cover_offer(offer, accepted_by=manager_user)
+    TestBonusGoesToTheRightPerson()._taught(upcoming)
+    draft = _invoice(instructor_b)
+    url = f"/api/v1/invoices/{draft.pk}/line-items/{draft.line_items.get(is_bonus=True).pk}/"
+    if changed == "amount":
+        manager_api.patch(url, {"rate": "25.00"}, format="json")
+    else:
+        manager_api.delete(url)
+    class_type = upcoming.class_type
+    class_type.name = "Renamed"
+    class_type.save()
+    assert _invoice(instructor_b).total_amount == Decimal(total)

@@ -1,7 +1,7 @@
 import logging
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models import Case, Exists, OuterRef, Q, Subquery, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -142,20 +142,33 @@ def approve_cover_request(cover_request: CoverRequest, actor) -> CoverRequest:
     return cover_request
 
 
+def is_already_covered(cover_request: CoverRequest) -> bool:
+    """Whether another request for the class was accepted since this one was
+    raised, which answered this one too (see teacher_unconfirmed)."""
+    return CoverRequest.objects.filter(
+        Q(pk__gt=cover_request.pk) | Q(accepted_at__gt=cover_request.created_at),
+        tenant=cover_request.tenant_id,
+        timetable_event=cover_request.timetable_event_id,
+        status=S.ACCEPTED,
+    ).exists()
+
+
 def deny_cover_request(cover_request: CoverRequest, actor, reason: str = "") -> CoverRequest:
     """Manager denies a pending request. The class is left without an instructor
     until a manager assigns one or someone covers it: the original has said they
-    can't teach it, so they are only on it, and paid for it, if they are put back."""
+    can't teach it, so they are only on it, and paid for it, if they are put back.
+    A repeat of a request that was already covered changes nothing on the class."""
     with transaction.atomic():
         event = lock_request(cover_request)
-        taken_off = event.instructor
+        already_covered = is_already_covered(cover_request)
+        taken_off = None if already_covered else event.instructor
         transition(
             cover_request,
             S.DENIED,
             actor,
             extra_fields={"cancellation_reason": reason or "", "taken_off": taken_off},
         )
-        if event.status != TimetableEvent.Status.CANCELLED:
+        if event.status != TimetableEvent.Status.CANCELLED and not already_covered:
             assign_instructor(event, None, actor)
             if _unsettled_requests(event):
                 event.status = TimetableEvent.Status.NEEDS_COVER
@@ -636,29 +649,36 @@ def close_requests_for_cancelled_class(event: TimetableEvent, actor) -> None:
         _close_request(cover_request, actor, "The class was cancelled.")
 
 
-def _bonus_on_offer():
-    """For annotating classes: the bonus a manager can add when recording who
-    covered. The most any unanswered request offers, or else what the cover
-    accepted beforehand was offered, for when someone else ended up teaching."""
+def _with_bonus_on_offer(classes):
+    """Annotates finished classes with what a manager is told about the bonus.
+
+    `cover_bonus_available` can be added for whoever covered: the most any
+    unanswered request offers, or else what the cover accepted beforehand was
+    offered, for when someone else ended up teaching. `cover_bonus_earned_by`
+    is who took it on beforehand, and so is paid it without being asked.
+    """
     requests = CoverRequest.objects.filter(tenant=OuterRef("tenant"), timetable_event=OuterRef("pk"))
-    return Coalesce(
-        Subquery(
-            requests.filter(status__in=UNSETTLED_STATUSES).order_by("-bonus_amount").values("bonus_amount")[:1]
+    unanswered = requests.filter(status__in=UNSETTLED_STATUSES)
+    accepted = requests.filter(status=S.ACCEPTED).order_by("-accepted_at", "-pk")
+    return classes.annotate(
+        cover_bonus_available=Coalesce(
+            Subquery(unanswered.order_by("-bonus_amount").values("bonus_amount")[:1]),
+            Subquery(accepted.values("bonus_amount")[:1]),
         ),
-        Subquery(
-            requests.filter(status=S.ACCEPTED).order_by("-accepted_at", "-pk").values("bonus_amount")[:1]
+        cover_bonus_earned_by=Case(
+            When(Exists(unanswered), then=None),
+            default=Subquery(accepted.filter(accepted_at__lt=OuterRef("end_datetime")).values("accepted_by")[:1]),
         ),
     )
 
 
-def cover_bonus_available(event: TimetableEvent):
+def cover_bonus_on_offer(event: TimetableEvent) -> dict:
     """The bonus a manager can choose to add for a class that has finished.
-    Zero before then: whoever takes it on is simply paid what they were offered."""
+    None before then: whoever takes it on is simply paid what they were offered."""
     if event.end_datetime > timezone.now():
-        return 0
-    return TimetableEvent.objects.filter(pk=event.pk).annotate(
-        cover_bonus_available=_bonus_on_offer()
-    ).values_list("cover_bonus_available", flat=True).first() or 0
+        return {"amount": 0, "earned_by": None}
+    found = _with_bonus_on_offer(TimetableEvent.objects.filter(pk=event.pk)).get()
+    return {"amount": found.cover_bonus_available or 0, "earned_by": found.cover_bonus_earned_by}
 
 
 def _bonus_decision(event: TimetableEvent, covered_by: StaffProfile, actor, include_bonus: bool) -> dict:
@@ -685,8 +705,12 @@ def settle_requests_on_assignment(
     unsettled = _unsettled_requests(event)
     if not unsettled and instructor is not None and instructor.pk != event.instructor_id:
         # Someone other than whoever took it on ended up teaching.
-        decision = _bonus_decision(event, instructor, actor, include_bonus)
         accepted = _accepted_request(event)
+        if accepted and cover_bonus_on_offer(event)["earned_by"] == instructor.pk:
+            # Put back on after a mistake: they had earned it beforehand.
+            decision = {"bonus_approved": True}
+        else:
+            decision = _bonus_decision(event, instructor, actor, include_bonus)
         if decision and accepted:
             transition(accepted, S.ACCEPTED, actor, extra_fields=decision)
     if not unsettled and event.status != TimetableEvent.Status.NEEDS_COVER:
@@ -766,9 +790,8 @@ def uncovered_classes(tenant):
     They are never invoiced: a manager either names who taught or cancels the class.
     """
     return (
-        _unpaid_and_unconfirmed(tenant)
+        _with_bonus_on_offer(_unpaid_and_unconfirmed(tenant))
         .filter(end_datetime__lt=timezone.now())
-        .annotate(cover_bonus_available=_bonus_on_offer())
         .select_related(
             "tenant__settings", "class_type", "site", "instructor", "original_instructor", "attendance_record"
         )

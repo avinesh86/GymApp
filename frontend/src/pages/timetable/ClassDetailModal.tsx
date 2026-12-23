@@ -562,7 +562,7 @@ function ManageTab({
   const hasFinished = !!event.end_datetime && new Date(event.end_datetime) <= new Date()
   const canConfirmCurrent = hasFinished && event.status === 'needs_cover' && !!selectedInstructor
 
-  const { data: bonus = 0 } = useQuery({
+  const { data: bonus } = useQuery({
     queryKey: ['timetable-events', event.id, 'cover-bonus'],
     queryFn: () => getCoverBonus(event.id),
     enabled: hasFinished,
@@ -570,7 +570,7 @@ function ManageTab({
   const original = String(event.instructor ?? event.original_instructor ?? '')
   // The original teaching it after all is owed no bonus for covering.
   const isOriginalBack = event.status !== 'needs_cover' && selectedInstructor === String(event.original_instructor ?? '')
-  const canAddBonus = bonus > 0 && !!selectedInstructor && selectedInstructor !== original && !isOriginalBack
+  const canAddBonus = !!bonus && bonus.amount > 0 && !!selectedInstructor && selectedInstructor !== original && !isOriginalBack
 
   const { mutate: updateAssignment, isPending: isAssigning } = useMutation({
     mutationFn: () =>
@@ -674,7 +674,10 @@ function ManageTab({
             </select>
           </div>
           {canAddBonus && (
-            <CoverBonusOption amount={bonus} checked={addBonus} onChange={setAddBonus} disabled={isAssigning} />
+            <CoverBonusOption
+              amount={bonus.amount} checked={addBonus} onChange={setAddBonus} disabled={isAssigning}
+              isEarned={Number(selectedInstructor) === bonus.earnedBy}
+            />
           )}
           <button
             onClick={() => updateAssignment()}

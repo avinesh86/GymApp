@@ -48,7 +48,11 @@ export async function listEventsPaginated(
 export interface UncoveredClasses {
   count: number
   /** `cover_bonus_available`: the bonus a manager can choose to add, if any. */
-  results: (TimetableEvent & { cover_bonus_available?: string | null })[]
+  results: (TimetableEvent & {
+    cover_bonus_available?: string | null
+    /** Who took it on beforehand, so is paid the bonus without being asked. */
+    cover_bonus_earned_by?: number | null
+  })[]
   /** Everyone a class can be put down to, including people who have since left. */
   teachers: { id: number; name: string; active: boolean }[]
 }
@@ -61,9 +65,11 @@ export async function listUncoveredClasses(limit?: number): Promise<UncoveredCla
 }
 
 /** The bonus a manager can add when recording who covered a finished class. */
-export async function getCoverBonus(eventId: number): Promise<number> {
-  const response = await apiClient.get<{ amount: string | number }>(`timetable/events/${eventId}/cover-bonus/`)
-  return Number(response.data.amount)
+export async function getCoverBonus(eventId: number): Promise<{ amount: number; earnedBy: number | null }> {
+  const response = await apiClient.get<{ amount: string | number; earned_by: number | null }>(
+    `timetable/events/${eventId}/cover-bonus/`
+  )
+  return { amount: Number(response.data.amount), earnedBy: response.data.earned_by }
 }
 
 export async function getEvent(id: number): Promise<TimetableEvent> {

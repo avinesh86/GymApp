@@ -193,9 +193,10 @@ class UncoveredClassSerializer(TimetableEventSerializer):
     """Needs the queryset from cover.services.uncovered_classes()."""
 
     cover_bonus_available = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
+    cover_bonus_earned_by = serializers.IntegerField(read_only=True)
 
     class Meta(TimetableEventSerializer.Meta):
-        fields = [*TimetableEventSerializer.Meta.fields, "cover_bonus_available"]
+        fields = [*TimetableEventSerializer.Meta.fields, "cover_bonus_available", "cover_bonus_earned_by"]
 
 
 class SeriesScopeSerializer(serializers.Serializer):

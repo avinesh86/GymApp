@@ -187,6 +187,7 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
           <CoverBonusOption
             amount={event.cover_bonus_available!} classLabel={label}
             checked={addBonus} onChange={setAddBonus} disabled={isSaving}
+            isEarned={Number(taughtBy) === event.cover_bonus_earned_by}
           />
         )}
         <div className="flex gap-2">

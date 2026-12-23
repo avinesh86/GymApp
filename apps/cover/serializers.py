@@ -65,6 +65,14 @@ class CoverRequestSerializer(SameTenantMixin, serializers.ModelSerializer):
             return obj.absence.notes or obj.absence.reason
         return ""
 
+    # Only asked about before denying, so only looked up for those.
+    already_covered = serializers.SerializerMethodField()
+
+    def get_already_covered(self, obj) -> bool:
+        from .services import is_already_covered
+
+        return obj.status == CoverRequest.Status.PENDING_APPROVAL and is_already_covered(obj)
+
     cancelled_by_name = serializers.SerializerMethodField()
     accepted_by_name = serializers.CharField(source="accepted_by.name", read_only=True)
 
@@ -79,7 +87,7 @@ class CoverRequestSerializer(SameTenantMixin, serializers.ModelSerializer):
         model = CoverRequest
         fields = [
             "id", "timetable_event", "event", "event_detail",
-            "absence", "status", "urgency", "bonus_amount", "bonus_approved",
+            "absence", "status", "urgency", "bonus_amount", "bonus_approved", "already_covered",
             "original_instructor_name", "notes",
             "requested_by", "approved_by", "approved_at",
             "accepted_by", "accepted_by_name", "accepted_at",

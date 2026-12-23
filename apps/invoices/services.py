@@ -145,7 +145,9 @@ def _sync_class(invoice: Invoice, event: TimetableEvent) -> None:
     for is_bonus, description, amount in _class_pay(invoice.instructor, event):
         # A class has one line of its own. Its bonuses are told apart by name.
         line = next(
-            (x for x in lines if x.is_bonus == is_bonus and (not is_bonus or x.description == description)), None
+            (x for x in lines if x.is_bonus == is_bonus
+             and (not is_bonus or _bonus_name(x.description) == _bonus_name(description))),
+            None,
         )
         if line is None:
             InvoiceLineItem.objects.create(
@@ -173,6 +175,11 @@ def _sync_class(invoice: Invoice, event: TimetableEvent) -> None:
     for line in lines:
         if _untouched(line):
             line.soft_delete()
+
+
+def _bonus_name(description: str) -> str:
+    """Without the class and date after it, which can change."""
+    return description.split(" — ", 1)[0]
 
 
 def _untouched(line: InvoiceLineItem) -> bool:
