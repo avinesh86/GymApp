@@ -1,14 +1,14 @@
 import logging
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, Max, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from apps.core.audit import log_audit
 from apps.core.timezones import to_tenant_local
 from apps.staff.models import StaffAvailability, StaffClassTypeCapability, StaffProfile
 from apps.timetable.models import TimetableEvent
-from apps.timetable.services import lock_event, status_once_staffed
+from apps.timetable.services import assign_instructor, lock_event, status_once_staffed
 
 from . import notifications
 from .models import Absence, CoverOffer, CoverRequest, CoverResponse
@@ -141,8 +141,9 @@ def approve_cover_request(cover_request: CoverRequest, actor) -> CoverRequest:
 
 
 def deny_cover_request(cover_request: CoverRequest, actor, reason: str = "") -> CoverRequest:
-    """Manager denies a pending request: the instructor is still teaching, so an
-    upcoming class goes back to how it was."""
+    """Manager denies a pending request. The class is left without an instructor
+    until a manager assigns one: the original has said they can't teach it, so
+    they are only on it, and paid for it, if they are put back."""
     with transaction.atomic():
         event = lock_request(cover_request)
         transition(
@@ -151,7 +152,8 @@ def deny_cover_request(cover_request: CoverRequest, actor, reason: str = "") -> 
             actor,
             extra_fields={"cancellation_reason": reason or ""},
         )
-        _release_upcoming_class(event)
+        if event.status != TimetableEvent.Status.CANCELLED and not _unsettled_requests(event):
+            assign_instructor(event, None, actor)
     return cover_request
 
 
@@ -481,7 +483,8 @@ def find_offer(accept_code: str, **filters) -> CoverOffer | None:
 
 
 def accept_cover_offer(
-    cover_offer: CoverOffer, accepted_by, ip_address=None, *, allow_ended: bool = False
+    cover_offer: CoverOffer, accepted_by, ip_address=None, *,
+    allow_ended: bool = False, include_bonus: bool = False,
 ) -> CoverOffer:
     """
     Accepts a cover offer: assigns the cover instructor (retaining the original
@@ -490,6 +493,7 @@ def accept_cover_offer(
 
     `allow_ended` is for managers recording who covered a class that has
     finished; nobody else can add themselves to one, because it adds to their pay.
+    `include_bonus` pays the cover bonus for such a class (see _settled_bonus).
     """
     from apps.invoices.services import release_class_lines
 
@@ -518,7 +522,11 @@ def accept_cover_offer(
             cover_request,
             S.ACCEPTED,
             accepted_by,
-            extra_fields={"accepted_by": cover_offer.staff, "accepted_at": timezone.now()},
+            extra_fields={
+                "accepted_by": cover_offer.staff,
+                "accepted_at": timezone.now(),
+                "bonus_amount": _settled_bonus(event, cover_request, include_bonus),
+            },
         )
         _expire_pending_offers(cover_request)
         # The class can have been asked about twice; it only needs covering once.
@@ -609,7 +617,33 @@ def close_requests_for_cancelled_class(event: TimetableEvent, actor) -> None:
         _close_request(cover_request, actor, "The class was cancelled.")
 
 
-def settle_requests_on_assignment(event: TimetableEvent, instructor: StaffProfile | None, actor) -> None:
+def cover_bonus_available(event: TimetableEvent):
+    """The bonus a manager can choose to add for a class that finished before
+    anyone was recorded as covering it. Zero when there is no choice to make."""
+    if event.end_datetime > timezone.now():
+        return 0
+    return CoverRequest.objects.filter(
+        tenant=event.tenant_id, timetable_event=event, status__in=UNSETTLED_STATUSES
+    ).aggregate(most=Max("bonus_amount"))["most"] or 0
+
+
+def _settled_bonus(event: TimetableEvent, answered: CoverRequest, include_bonus: bool):
+    """What the request being answered pays. The bonus is for taking the class
+    on beforehand; once it has finished, it's only paid if a manager adds it."""
+    if event.end_datetime > timezone.now():
+        return answered.bonus_amount
+    amount = cover_bonus_available(event) if include_bonus else 0
+    if amount != answered.bonus_amount:
+        log_audit(
+            None, "cover_request.bonus_settled", answered,
+            {"bonus_amount": str(answered.bonus_amount)}, {"bonus_amount": str(amount)},
+        )
+    return amount
+
+
+def settle_requests_on_assignment(
+    event: TimetableEvent, instructor: StaffProfile | None, actor, *, include_bonus: bool = False
+) -> None:
     """A manager named who is teaching, so the class's requests are settled.
 
     Called before the class is saved with `instructor`. Someone new is recorded
@@ -642,7 +676,11 @@ def settle_requests_on_assignment(event: TimetableEvent, instructor: StaffProfil
         answered,
         S.ACCEPTED,
         actor,
-        extra_fields={"accepted_by": instructor, "accepted_at": timezone.now()},
+        extra_fields={
+            "accepted_by": instructor,
+            "accepted_at": timezone.now(),
+            "bonus_amount": _settled_bonus(event, answered, include_bonus),
+        },
     )
     _expire_pending_offers(answered)
     for cover_request in unsettled:
@@ -691,6 +729,14 @@ def uncovered_classes(tenant):
     return (
         _unpaid_and_unconfirmed(tenant)
         .filter(end_datetime__lt=timezone.now())
+        # As cover_bonus_available() says, for the whole list at once.
+        .annotate(
+            cover_bonus_available=Subquery(
+                CoverRequest.objects.filter(
+                    tenant=OuterRef("tenant"), timetable_event=OuterRef("pk"), status__in=UNSETTLED_STATUSES
+                ).order_by("-bonus_amount").values("bonus_amount")[:1]
+            )
+        )
         .select_related(
             "tenant__settings", "class_type", "site", "instructor", "original_instructor", "attendance_record"
         )

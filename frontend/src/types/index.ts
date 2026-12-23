@@ -198,6 +198,7 @@ export interface TimetableEvent {
   class_type_name: string
   instructor: number | null
   instructor_name: string | null
+  original_instructor?: number | null
   original_instructor_name?: string | null
   site: number
   site_name: string

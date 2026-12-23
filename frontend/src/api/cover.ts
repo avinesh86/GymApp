@@ -66,10 +66,12 @@ export async function dispatchCoverOffers(
   return response.data
 }
 
-export async function acceptCoverOffer(requestId: number, offerId: number): Promise<CoverRequest> {
+export async function acceptCoverOffer(
+  requestId: number, offerId: number, includeCoverBonus = false,
+): Promise<CoverRequest> {
   const response = await apiClient.post<CoverRequest>(
     `cover/requests/${requestId}/accept/`,
-    { offer_id: offerId }
+    { offer_id: offerId, include_cover_bonus: includeCoverBonus }
   )
   return response.data
 }

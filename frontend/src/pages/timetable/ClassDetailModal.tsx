@@ -2,12 +2,14 @@ import React, { useMemo, useState } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { errorDetail } from '../../lib/apiError'
+import { CoverBonusOption } from '../cover/CoverBonusOption'
 import { MapPin, Clock, User, X, AlertTriangle, Copy, Trash2, RefreshCcw, Repeat2 } from 'lucide-react'
 import { format } from 'date-fns'
 import {
   updateEvent,
   deleteEvent,
   assignInstructor,
+  getCoverBonus,
   cancelEvent,
   createEvent,
   createRecurringRule,
@@ -525,6 +527,7 @@ function ManageTab({
 }) {
   const queryClient = useQueryClient()
   const [selectedInstructor, setSelectedInstructor] = useState(String(event.instructor ?? ''))
+  const [addBonus, setAddBonus] = useState(false)
   const [showCancelConfirm, setShowCancelConfirm]   = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm]   = useState(false)
 
@@ -554,10 +557,22 @@ function ManageTab({
 
   const currentInstructor = String(event.instructor ?? '')
   const assignmentChanged = selectedInstructor !== currentInstructor
+  // Once a class has finished, naming who taught it settles its cover. That
+  // includes confirming the person already on it.
+  const hasFinished = !!event.end_datetime && new Date(event.end_datetime) <= new Date()
+  const canConfirmCurrent = hasFinished && event.status === 'needs_cover' && !!selectedInstructor
+
+  const { data: bonus = 0 } = useQuery({
+    queryKey: ['timetable-events', event.id, 'cover-bonus'],
+    queryFn: () => getCoverBonus(event.id),
+    enabled: hasFinished,
+  })
+  const original = String(event.instructor ?? event.original_instructor ?? '')
+  const canAddBonus = bonus > 0 && !!selectedInstructor && selectedInstructor !== original
 
   const { mutate: updateAssignment, isPending: isAssigning } = useMutation({
     mutationFn: () =>
-      assignInstructor(event.id, selectedInstructor ? Number(selectedInstructor) : null),
+      assignInstructor(event.id, selectedInstructor ? Number(selectedInstructor) : null, canAddBonus && addBonus),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
@@ -656,9 +671,12 @@ function ManageTab({
               ))}
             </select>
           </div>
+          {canAddBonus && (
+            <CoverBonusOption amount={bonus} checked={addBonus} onChange={setAddBonus} disabled={isAssigning} />
+          )}
           <button
             onClick={() => updateAssignment()}
-            disabled={isAssigning || !assignmentChanged}
+            disabled={isAssigning || !(assignmentChanged || canConfirmCurrent)}
             className="w-full mt-2 py-2 rounded-lg border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 transition-colors"
           >
             {isAssigning

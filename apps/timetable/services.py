@@ -132,13 +132,18 @@ def lock_event(event: TimetableEvent) -> None:
 
 
 @transaction.atomic
-def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) -> TimetableEvent:
+def assign_instructor(
+    timetable_event: TimetableEvent, instructor, assigned_by, *, include_cover_bonus: bool = False
+) -> TimetableEvent:
     """Assign an instructor to a timetable event, or unassign when instructor is None.
 
     Assigning marks the event scheduled (or completed, once its attendance is
     in) and settles any cover request for it; unassigning (instructor=None)
     marks it unfilled so it surfaces as needing an instructor again. Raises
     ValueError for a cancelled class, which this would bring back.
+
+    `include_cover_bonus` pays the cover bonus when the class has already
+    finished; before then it is always paid.
     """
     from apps.cover.services import settle_requests_on_assignment
     from apps.invoices.services import release_class_lines
@@ -148,7 +153,9 @@ def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) 
         raise ValueError("This class has been cancelled, so its instructor can't be changed.")
     before = {"instructor_id": timetable_event.instructor_id, "status": timetable_event.status}
 
-    settle_requests_on_assignment(timetable_event, instructor, assigned_by)
+    settle_requests_on_assignment(
+        timetable_event, instructor, assigned_by, include_bonus=include_cover_bonus
+    )
     timetable_event.instructor = instructor
     timetable_event.status = (
         status_once_staffed(timetable_event) if instructor else TimetableEvent.Status.UNFILLED

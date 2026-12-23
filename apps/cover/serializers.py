@@ -44,7 +44,10 @@ class CoverRequestSerializer(SameTenantMixin, serializers.ModelSerializer):
     notes = serializers.SerializerMethodField()
 
     def get_original_instructor_name(self, obj):
-        instructor = obj.timetable_event.instructor if obj.timetable_event else None
+        # Once someone else covers, or the class is left empty, the original is
+        # kept separately.
+        event = obj.timetable_event
+        instructor = (event.original_instructor or event.instructor) if event else None
         return instructor.name if instructor else None
 
     def get_notes(self, obj):

@@ -58,7 +58,7 @@ describe('UncoveredClassesPanel', () => {
     await userEvent.selectOptions(select, 'Cam Cover')
     await userEvent.click(confirm)
 
-    await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(7, 2))
+    await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(7, 2, false))
     // Keyboard focus moves somewhere that will still be there.
     expect(screen.getByRole('heading', { name: /Finished classes/ })).toHaveFocus()
   })
@@ -82,6 +82,37 @@ describe('UncoveredClassesPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
     expect(screen.getAllByRole('listitem')).toHaveLength(7)
     expect(screen.getAllByRole('combobox')[5]).toHaveFocus()
+  })
+
+  it('loads older classes when asked, back to the oldest', async () => {
+    vi.mocked(listUncoveredClasses).mockImplementation(async (limit = 50) => ({
+      count: 60, teachers: [], results: Array.from({ length: Math.min(limit, 60) }, (_, i) => ({ ...spin, id: i + 1 })),
+    }) as never)
+    renderPanel()
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 45 more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Show 10 more' }))
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(60))
+    expect(listUncoveredClasses).toHaveBeenLastCalledWith(100)
+    expect(screen.queryByRole('button', { name: /^Show/ })).not.toBeInTheDocument()
+  })
+
+  it('lets the manager add the cover bonus, but not for the original instructor', async () => {
+    vi.mocked(listUncoveredClasses).mockResolvedValue({
+      count: 1, results: [{ ...spin, cover_bonus_available: '20.00' }],
+      teachers: [{ id: 1, name: 'Alex Away', active: true }, { id: 2, name: 'Cam Cover', active: true }],
+    } as never)
+    vi.mocked(assignInstructor).mockResolvedValue({} as never)
+    renderPanel()
+    const select = await screen.findByLabelText(/Who taught Spin/)
+    await userEvent.selectOptions(select, 'Alex Away (taught it after all)')
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+
+    await userEvent.selectOptions(select, 'Cam Cover')
+    const bonus = screen.getByRole('checkbox', { name: /Add the \$20.00 cover bonus for Spin/ })
+    expect(bonus).not.toBeChecked()
+    await userEvent.click(bonus)
+    await userEvent.click(screen.getByRole('button', { name: /Confirm who taught Spin/ }))
+    await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(7, 2, true))
   })
 
   it('confirms when the last class is settled', async () => {

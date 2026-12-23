@@ -4,8 +4,10 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ClassDetailModal } from './ClassDetailModal'
 import {
+  assignInstructor,
   deleteEvent,
   deleteEventSeries,
+  getCoverBonus,
   updateEvent,
   updateEventSeries,
 } from '../../api/timetable'
@@ -17,6 +19,7 @@ vi.mock('../../api/timetable', () => ({
   updateEvent: vi.fn(),
   deleteEvent: vi.fn(),
   assignInstructor: vi.fn(),
+  getCoverBonus: vi.fn(),
   cancelEvent: vi.fn(),
   createEvent: vi.fn(),
   createRecurringRule: vi.fn(),
@@ -175,5 +178,38 @@ describe('ClassDetailModal — deleting a recurring class', () => {
 
     await waitFor(() => expect(deleteEvent).toHaveBeenCalledWith(42))
     expect(deleteEventSeries).not.toHaveBeenCalled()
+  })
+})
+
+describe('recording who covered a finished class', () => {
+  const finished = {
+    start_datetime: '2026-06-08T20:00:00Z', end_datetime: '2026-06-08T21:00:00Z', date: '2026-06-09',
+    status: 'needs_cover' as const, instructor: 1, instructor_name: 'Alex Away',
+  }
+
+  beforeEach(() => {
+    vi.mocked(getCoverBonus).mockResolvedValue(20)
+    vi.mocked(assignInstructor).mockResolvedValue({} as never)
+    vi.mocked(listStaff).mockResolvedValue({ results: [
+      { id: 1, first_name: 'Alex', last_name: 'Away' }, { id: 2, first_name: 'Cam', last_name: 'Cover' },
+    ] } as never)
+  })
+
+  it('offers to add the bonus for whoever covered', async () => {
+    renderModal(makeEvent(finished))
+    await userEvent.click(screen.getByRole('button', { name: 'Manage' }))
+    await screen.findByRole('option', { name: 'Cam Cover' })
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Assign Instructor'), 'Cam Cover')
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Add the $20.00 cover bonus' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Update Assignment' }))
+    await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(42, 2, true))
+  })
+
+  it('can confirm the person already on it', async () => {
+    renderModal(makeEvent(finished))
+    await userEvent.click(screen.getByRole('button', { name: 'Manage' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Update Assignment' }))
+    await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(42, 1, false))
   })
 })

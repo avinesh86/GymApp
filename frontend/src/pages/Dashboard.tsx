@@ -281,7 +281,7 @@ export function DashboardPage() {
   const canSettleClasses = !!user && ['owner', 'admin', 'gym_manager', 'team_leader'].includes(user.role)
   const { data: uncovered } = useQuery({
     queryKey: UNCOVERED_KEY,
-    queryFn: listUncoveredClasses,
+    queryFn: () => listUncoveredClasses(),
     enabled: canSettleClasses,
   })
   const uncoveredCount = uncovered?.count ?? 0

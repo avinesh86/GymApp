@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import { AlertTriangle } from 'lucide-react'
 import {
   assignInstructor, cancelEvent, listUncoveredClasses, type UncoveredClasses,
 } from '../../api/timetable'
-import type { TimetableEvent } from '../../types'
+import { CoverBonusOption } from './CoverBonusOption'
 import { Button } from '../../components/ui/Button'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { errorDetail } from '../../lib/apiError'
@@ -15,8 +15,10 @@ import { parseDateOnly } from '../../lib/gymTime'
 /** Under 'timetable-events' so any change to a class refreshes it too. */
 export const UNCOVERED_KEY = ['timetable-events', 'uncovered']
 
-/** Shown before "Show all", so a long list doesn't bury the board below it. */
+/** Few at first, so a long list doesn't bury the board below it. */
 const SHOWN_AT_FIRST = 5
+/** Then this many at a time, back to the oldest. */
+const PAGE = 50
 
 /**
  * Finished classes nobody is confirmed as having taught.
@@ -25,16 +27,31 @@ const SHOWN_AT_FIRST = 5
  * instructor who was away isn't paid for them.
  */
 export function UncoveredClassesPanel() {
-  const { data, isError, refetch } = useQuery({ queryKey: UNCOVERED_KEY, queryFn: listUncoveredClasses })
-  const [showAll, setShowAll] = useState(false)
+  const [shown, setShown] = useState(SHOWN_AT_FIRST)
+  const limit = Math.max(shown, PAGE)
+  const { data, isError, refetch, isPlaceholderData } = useQuery({
+    queryKey: [...UNCOVERED_KEY, limit],
+    queryFn: () => listUncoveredClasses(limit),
+    placeholderData: keepPreviousData,
+  })
   const [settledSome, setSettledSome] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const list = useRef<HTMLUListElement>(null)
 
-  // "Show more" goes once pressed, so focus moves on to the first row it added.
+  const firstNewRow = useRef<number | null>(null)
+  const rows = data?.results.slice(0, shown) ?? []
+
+  // "Show more" can go once pressed, so focus moves on to the first row it added.
   useEffect(() => {
-    if (showAll) list.current?.querySelectorAll('select')[SHOWN_AT_FIRST]?.focus()
-  }, [showAll])
+    if (firstNewRow.current === null || rows.length <= firstNewRow.current) return
+    list.current?.querySelectorAll('select')[firstNewRow.current]?.focus()
+    firstNewRow.current = null
+  }, [rows.length])
+
+  function showMore() {
+    firstNewRow.current = rows.length
+    setShown(shown === SHOWN_AT_FIRST ? PAGE : shown + PAGE)
+  }
 
   if (isError) {
     return (
@@ -58,7 +75,7 @@ export function UncoveredClassesPanel() {
       </p>
     )
   }
-  const rows = showAll ? data.results : data.results.slice(0, SHOWN_AT_FIRST)
+  const more = Math.min(shown === SHOWN_AT_FIRST ? PAGE : shown + PAGE, data.count) - rows.length
 
   return (
     <section className="mb-8 rounded-xl border border-red-200 bg-white" aria-labelledby="uncovered-heading">
@@ -82,24 +99,19 @@ export function UncoveredClassesPanel() {
           />
         ))}
       </ul>
-      {rows.length < data.results.length && (
+      {rows.length < data.count && (
         <div className="border-t border-gray-100 px-4 py-2">
-          <Button size="sm" variant="secondary" className="min-h-[44px]" onClick={() => setShowAll(true)}>
-            Show {data.results.length - rows.length} more
+          <Button size="sm" variant="secondary" className="min-h-[44px]" isLoading={isPlaceholderData} onClick={showMore}>
+            Show {more} more
           </Button>
         </div>
-      )}
-      {showAll && data.count > data.results.length && (
-        <p className="border-t border-gray-100 px-4 py-2 text-xs text-gray-500">
-          Showing the latest {data.results.length}. Older ones appear as you settle these.
-        </p>
       )}
     </section>
   )
 }
 
 interface UncoveredRowProps {
-  event: TimetableEvent
+  event: UncoveredClasses['results'][number]
   teachers: UncoveredClasses['teachers']
   onSettled: () => void
 }
@@ -107,6 +119,7 @@ interface UncoveredRowProps {
 function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
   const queryClient = useQueryClient()
   const [taughtBy, setTaughtBy] = useState('')
+  const [addBonus, setAddBonus] = useState(false)
   const [confirmingNotRun, setConfirmingNotRun] = useState(false)
   const label = `${event.class_type_name}, ${format(parseDateOnly(event.date), 'EEE d MMM')} at ${event.start_time}`
 
@@ -117,7 +130,7 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
   }
 
   const { mutate: confirmTeacher, isPending: isConfirming } = useMutation({
-    mutationFn: () => assignInstructor(event.id, Number(taughtBy)),
+    mutationFn: () => assignInstructor(event.id, Number(taughtBy), canAddBonus && addBonus),
     onSuccess: () => { onSettled(); refresh(); toast.success('Instructor confirmed') },
     // Refreshed too: it usually failed because someone else settled the class.
     onError: (err) => { refresh(); toast.error(errorDetail(err, 'Failed to save who taught this class')) },
@@ -133,7 +146,10 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
 
   // Someone taken off the class is remembered as its original instructor.
   const wasTeaching = event.instructor_name || event.original_instructor_name
-  const others = teachers.filter((s) => s.id !== event.instructor)
+  const original = event.instructor ?? event.original_instructor ?? null
+  const others = teachers.filter((s) => s.id !== original)
+  // Only someone covering can be given it, not whoever was down to teach.
+  const canAddBonus = Number(event.cover_bonus_available) > 0 && !!taughtBy && Number(taughtBy) !== original
 
   return (
     <li className="flex flex-col gap-3 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
@@ -148,7 +164,7 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
           {event.attendance_count != null ? ` · ${event.attendance_count} attended` : ''}
         </p>
       </div>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end">
         <select
           aria-label={`Who taught ${label}?`}
           value={taughtBy}
@@ -158,10 +174,14 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
         >
           <option value="">Who taught it?</option>
           {others.map((s) => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : ' (inactive)'}</option>)}
-          {event.instructor && (
-            <option value={event.instructor}>{event.instructor_name} (taught it after all)</option>
-          )}
+          {original && <option value={original}>{wasTeaching} (taught it after all)</option>}
         </select>
+        {canAddBonus && (
+          <CoverBonusOption
+            amount={event.cover_bonus_available!} classLabel={label}
+            checked={addBonus} onChange={setAddBonus} disabled={isSaving}
+          />
+        )}
         <div className="flex gap-2">
           <Button
             size="sm" className="min-h-[44px]" aria-label={`Confirm who taught ${label}`}

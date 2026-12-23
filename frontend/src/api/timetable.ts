@@ -47,15 +47,23 @@ export async function listEventsPaginated(
 
 export interface UncoveredClasses {
   count: number
-  results: TimetableEvent[]
+  /** `cover_bonus_available`: the bonus a manager can choose to add, if any. */
+  results: (TimetableEvent & { cover_bonus_available?: string | null })[]
   /** Everyone a class can be put down to, including people who have since left. */
   teachers: { id: number; name: string; active: boolean }[]
 }
 
-/** Finished classes nobody is confirmed as having taught, newest first. */
-export async function listUncoveredClasses(): Promise<UncoveredClasses> {
-  const response = await apiClient.get<UncoveredClasses>('timetable/events/uncovered/')
+/** Finished classes nobody is confirmed as having taught, newest first. Sends
+ *  the latest 50 unless a higher `limit` is given. */
+export async function listUncoveredClasses(limit?: number): Promise<UncoveredClasses> {
+  const response = await apiClient.get<UncoveredClasses>('timetable/events/uncovered/', { params: { limit } })
   return response.data
+}
+
+/** The bonus a manager can add when recording who covered a finished class. */
+export async function getCoverBonus(eventId: number): Promise<number> {
+  const response = await apiClient.get<{ amount: string | number }>(`timetable/events/${eventId}/cover-bonus/`)
+  return Number(response.data.amount)
 }
 
 export async function getEvent(id: number): Promise<TimetableEvent> {
@@ -115,10 +123,11 @@ export async function deleteEventSeries(eventId: number, scope: SeriesScope): Pr
 export async function assignInstructor(
   eventId: number,
   instructorId: number | null,
+  includeCoverBonus = false,
 ): Promise<TimetableEvent> {
   const response = await apiClient.post<TimetableEvent>(
     `timetable/events/${eventId}/assign-instructor/`,
-    { instructor_id: instructorId }
+    { instructor_id: instructorId, include_cover_bonus: includeCoverBonus }
   )
   return response.data
 }

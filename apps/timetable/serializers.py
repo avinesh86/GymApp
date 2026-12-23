@@ -185,6 +185,17 @@ class TimetableEventSerializer(SameTenantMixin, serializers.ModelSerializer):
 class AssignInstructorSerializer(serializers.Serializer):
     # Null / omitted unassigns the instructor.
     instructor_id = serializers.IntegerField(required=False, allow_null=True)
+    # Pay the cover bonus for a class that has already finished.
+    include_cover_bonus = serializers.BooleanField(required=False, default=False)
+
+
+class UncoveredClassSerializer(TimetableEventSerializer):
+    """Needs the queryset from cover.services.uncovered_classes()."""
+
+    cover_bonus_available = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
+
+    class Meta(TimetableEventSerializer.Meta):
+        fields = [*TimetableEventSerializer.Meta.fields, "cover_bonus_available"]
 
 
 class SeriesScopeSerializer(serializers.Serializer):

@@ -30,10 +30,10 @@ def _attendance(api, event, count=8):
     return api.post("/api/v1/attendance/records/submit-for-event/", {"event": event.pk, "count": count}, format="json")
 
 
-def _assign(api, event, staff):
+def _assign(api, event, staff, **extra):
     return api.post(
         f"/api/v1/timetable/events/{event.pk}/assign-instructor/",
-        {"instructor_id": staff.pk if staff else None}, format="json",
+        {"instructor_id": staff.pk if staff else None, **extra}, format="json",
     )
 
 
@@ -45,12 +45,12 @@ class TestAfterTheRequestExpires:
     """The scheduled job expires a request soon after its class ends, so this is
     the state most classes are in when a manager settles them."""
 
-    def test_the_cover_still_gets_the_bonus_and_the_original_is_kept(self, manager_api, ended, instructor, instructor_b, manager_user, rates):
+    def test_the_manager_can_add_the_bonus_and_the_original_is_kept(self, manager_api, ended, instructor, instructor_b, manager_user, rates):
         request, _ = _offered(ended, instructor_b, manager_user, bonus=Decimal("20"))
         expire_stale_cover_requests()
         _attendance(manager_api, ended)
 
-        _assign(manager_api, ended, instructor_b)
+        _assign(manager_api, ended, instructor_b, include_cover_bonus=True)
 
         request.refresh_from_db()
         ended.refresh_from_db()
@@ -105,11 +105,33 @@ class TestCancellingAndDenying:
         running.refresh_from_db()
         assert running.status == E.NEEDS_COVER
 
-    def test_a_denied_request_puts_an_upcoming_class_back(self, manager_api, upcoming, manager_user):
+    def test_a_denied_request_leaves_the_class_without_an_instructor(self, manager_api, upcoming, instructor, instructor_b, manager_user):
         request = services.create_cover_request(upcoming, None, manager_user, initial_status=R.PENDING_APPROVAL)
         assert manager_api.post(f"/api/v1/cover/requests/{request.pk}/deny/", {}, format="json").status_code == 200
         upcoming.refresh_from_db()
-        assert upcoming.status == E.SCHEDULED
+        assert (upcoming.status, upcoming.instructor_id) == (E.UNFILLED, None)
+        assert upcoming.original_instructor_id == instructor.pk
+        card = manager_api.get(f"/api/v1/cover/requests/{request.pk}/").data
+        assert card["original_instructor_name"] == instructor.name
+
+    def test_a_denied_class_pays_the_original_only_once_they_are_put_back(self, manager_api, ended, instructor, manager_user, rates):
+        request = services.create_cover_request(ended, None, manager_user, initial_status=R.PENDING_APPROVAL)
+        manager_api.post(f"/api/v1/cover/requests/{request.pk}/deny/", {}, format="json")
+        _attendance(manager_api, ended)
+        assert _listed(manager_api) == [ended.pk]
+        assert _invoice(instructor).total_amount == 0
+
+        _assign(manager_api, ended, instructor)
+
+        assert _listed(manager_api) == []
+        assert _invoice(instructor).total_amount == Decimal("50.00")
+
+    def test_denying_one_request_leaves_another_running(self, manager_api, upcoming, instructor, instructor_b, manager_user):
+        _offered(upcoming, instructor_b, manager_user)
+        repeat = services.create_cover_request(upcoming, None, manager_user, initial_status=R.PENDING_APPROVAL)
+        manager_api.post(f"/api/v1/cover/requests/{repeat.pk}/deny/", {}, format="json")
+        upcoming.refresh_from_db()
+        assert (upcoming.status, upcoming.instructor_id) == (E.NEEDS_COVER, instructor.pk)
 
     def test_cover_cannot_be_requested_for_a_cancelled_class(self, manager_api, upcoming):
         TimetableEvent.objects.filter(pk=upcoming.pk).update(status=E.CANCELLED)
@@ -506,7 +528,7 @@ class TestSettlingCover:
         expire_stale_cover_requests()
         assert manager_api.delete(f"/api/v1/cover/requests/{request.pk}/").status_code == 204
         _attendance(manager_api, ended)
-        _assign(manager_api, ended, instructor_b)
+        _assign(manager_api, ended, instructor_b, include_cover_bonus=True)
         assert _listed(manager_api) == []
         assert _invoice(instructor_b).total_amount == Decimal("70.00")
 
@@ -635,3 +657,57 @@ def test_an_instructor_cannot_use_someone_elses_absence(tenant, upcoming, instru
         "/api/v1/cover/requests/", {"timetable_event": upcoming.pk, "absence": absence.pk}, format="json"
     )
     assert response.status_code == 403
+
+
+class TestBonusOnceTheClassHasFinished:
+    """The owner's rule: the bonus isn't automatic then. A manager can add it."""
+
+    def test_it_is_not_paid_unless_added(self, manager_api, ended, instructor_b, manager_user, rates):
+        _offered(ended, instructor_b, manager_user, bonus=Decimal("20"))
+        expire_stale_cover_requests()
+        row = manager_api.get("/api/v1/timetable/events/uncovered/").data["results"][0]
+        assert Decimal(row["cover_bonus_available"]) == 20
+        assert Decimal(manager_api.get(f"/api/v1/timetable/events/{ended.pk}/cover-bonus/").data["amount"]) == 20
+        _attendance(manager_api, ended)
+
+        _assign(manager_api, ended, instructor_b)
+
+        assert _invoice(instructor_b).total_amount == Decimal("50.00")
+        assert Decimal(manager_api.get(f"/api/v1/timetable/events/{ended.pk}/cover-bonus/").data["amount"]) == 0
+
+    @pytest.mark.parametrize("added, total", [(False, "50.00"), (True, "70.00")])
+    def test_the_same_goes_for_accepting_on_the_board(self, manager_api, ended, instructor_b, manager_user, rates, added, total):
+        request, offer = _offered(ended, instructor_b, manager_user, bonus=Decimal("20"))
+        _attendance(manager_api, ended)
+        response = manager_api.post(
+            f"/api/v1/cover/requests/{request.pk}/accept/",
+            {"offer_id": offer.pk, "include_cover_bonus": added}, format="json",
+        )
+        assert response.status_code == 200
+        assert _invoice(instructor_b).total_amount == Decimal(total)
+
+    def test_a_bonus_accepted_in_time_is_still_automatic(self, upcoming, instructor_b, manager_user, rates):
+        _, offer = _offered(upcoming, instructor_b, manager_user, bonus=Decimal("20"))
+        services.accept_cover_offer(offer, accepted_by=instructor_b.user)
+        TestBonusGoesToTheRightPerson()._taught(upcoming)
+        assert _invoice(instructor_b).total_amount == Decimal("70.00")
+
+    def test_instructors_cannot_add_it(self, tenant, ended, instructor_b, manager_user):
+        request, offer = _offered(ended, instructor_b, manager_user, bonus=Decimal("20"))
+        api = _api(instructor_b.user, tenant)
+        assert _assign(api, ended, instructor_b, include_cover_bonus=True).status_code == 403
+        assert api.get(f"/api/v1/timetable/events/{ended.pk}/cover-bonus/").status_code == 403
+        assert api.post(
+            f"/api/v1/cover/requests/{request.pk}/accept/",
+            {"offer_id": offer.pk, "include_cover_bonus": True}, format="json",
+        ).status_code == 403
+
+
+def test_every_old_class_can_be_listed(tenant, class_type, manager_api):
+    for day in range(1, 53):
+        _class(tenant, class_type, None, starts_in=timedelta(days=-day), status=E.UNFILLED)
+    url = "/api/v1/timetable/events/uncovered/"
+    assert manager_api.get(url).data["count"] == 52
+    assert len(manager_api.get(url).data["results"]) == 50
+    assert len(manager_api.get(url, {"limit": 100}).data["results"]) == 52
+    assert len(manager_api.get(url, {"limit": "x"}).data["results"]) == 50

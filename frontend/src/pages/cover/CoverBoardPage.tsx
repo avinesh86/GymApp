@@ -15,6 +15,7 @@ import {
 import type { CoverRequest, CoverOffer, CoverCandidate } from '../../types'
 import { CoverRequestCard } from './CoverRequestCard'
 import { CreateCoverRequestModal } from './CreateCoverRequestModal'
+import { CoverBonusOption } from './CoverBonusOption'
 import { UncoveredClassesPanel } from './UncoveredClassesPanel'
 import { PageHeader } from '../../components/shared/PageHeader'
 import { PageSpinner } from '../../components/ui/Spinner'
@@ -155,6 +156,11 @@ function classHasStarted(request: CoverRequest): boolean {
   return !!start && new Date(start) <= new Date()
 }
 
+function classHasFinished(request: CoverRequest): boolean {
+  const end = request.event_detail?.end_datetime
+  return !!end && new Date(end) <= new Date()
+}
+
 export function CoverBoardPage() {
   const queryClient = useQueryClient()
   const failed = useCoverActionFailed()
@@ -162,6 +168,9 @@ export function CoverBoardPage() {
   const [selectedRequest, setSelectedRequest] = useState<CoverRequest | null>(null)
   const [statusFilter, setStatusFilter] = useState('')
   const [urgencyFilter, setUrgencyFilter] = useState('')
+
+  // Whether accepting an offer for a finished class also pays its bonus
+  const [addBonus, setAddBonus] = useState(false)
 
   // Cancel flow state
   const [showCancelForm, setShowCancelForm] = useState(false)
@@ -174,7 +183,7 @@ export function CoverBoardPage() {
 
   const { mutate: acceptOffer, isPending: isAccepting } = useMutation({
     mutationFn: ({ requestId, offerId }: { requestId: number; offerId: number }) =>
-      acceptCoverOffer(requestId, offerId),
+      acceptCoverOffer(requestId, offerId, addBonus),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
@@ -223,10 +232,15 @@ export function CoverBoardPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
-      toast.success('Cover request denied')
+      toast.success('Cover request denied. The class has no instructor until you assign one.')
     },
     onError: (err) => failed(err, 'Failed to deny cover request'),
   })
+
+  function openDetails(request: CoverRequest) {
+    setAddBonus(false)
+    setSelectedRequest(request)
+  }
 
   const pendingRequests = allRequests.filter((r) => r.status === 'pending_approval')
   const openRequests = allRequests.filter((r) => ['open', 'offered', 'critical'].includes(r.status))
@@ -306,7 +320,7 @@ export function CoverBoardPage() {
               <CoverRequestCard
                 key={request.id}
                 request={request}
-                onViewDetails={setSelectedRequest}
+                onViewDetails={openDetails}
                 onApprove={(r) => approve(r.id)}
                 onDeny={(r) => deny(r.id)}
               />
@@ -330,7 +344,7 @@ export function CoverBoardPage() {
               <CoverRequestCard
                 key={request.id}
                 request={request}
-                onViewDetails={setSelectedRequest}
+                onViewDetails={openDetails}
               />
             ))}
           </div>
@@ -346,7 +360,7 @@ export function CoverBoardPage() {
               <CoverRequestCard
                 key={request.id}
                 request={request}
-                onViewDetails={setSelectedRequest}
+                onViewDetails={openDetails}
                 onRemove={(r) => {
                   if (confirm('Remove this request from the board? The record is kept for reporting.')) {
                     removeRequest(r.id)
@@ -439,6 +453,13 @@ export function CoverBoardPage() {
             {/* Offers list */}
             <div>
               <p className="text-sm font-medium text-gray-500">Offers</p>
+              {classHasFinished(selectedRequest) && Number(selectedRequest.bonus_amount) > 0
+                && ['offered', 'critical'].includes(selectedRequest.status) && (
+                <CoverBonusOption
+                  amount={selectedRequest.bonus_amount!}
+                  checked={addBonus} onChange={setAddBonus} disabled={isAccepting}
+                />
+              )}
               {selectedRequest.offers.length === 0 ? (
                 <p className="text-sm text-gray-400 mt-2">No offers yet</p>
               ) : (

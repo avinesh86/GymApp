@@ -63,7 +63,10 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
     def get_queryset(self):
         return (
             CoverRequest.objects.filter(tenant=self.request.tenant, is_deleted=False)
-            .select_related("timetable_event__class_type", "absence__staff")
+            .select_related(
+                "timetable_event__class_type", "timetable_event__instructor",
+                "timetable_event__original_instructor", "absence__staff",
+            )
             .prefetch_related("offers__staff")
             .order_by("-created_at")
         )
@@ -257,6 +260,7 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 accepted_by=request.user,
                 ip_address=request.META.get("REMOTE_ADDR"),
                 allow_ended=True,
+                include_bonus=request.data.get("include_cover_bonus") is True,
             )
         except ValueError as exc:
             # Raised when the offer is no longer pending — usually because
