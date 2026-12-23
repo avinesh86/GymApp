@@ -49,6 +49,7 @@ def _own_staff_ids(request):
 
 class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
     filterset_fields = ["status", "instructor", "period_start", "period_end"]
+    search_fields = ["invoice_number", "instructor__name"]
 
     def get_serializer_class(self):
         if self.action == "list":

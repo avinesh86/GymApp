@@ -30,6 +30,31 @@ function renderPage() {
   )
 }
 
+describe('InvoicesPage — searching', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(listInvoices).mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
+    setRole('gym_manager')
+  })
+
+  it('sends what was typed, and says so when nothing matches', async () => {
+    renderPage()
+    expect(await screen.findByText('No invoices found')).toBeInTheDocument()
+
+    await userEvent.type(screen.getByPlaceholderText('Search invoices...'), 'aroha')
+
+    await waitFor(() =>
+      expect(listInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'aroha', page: 1 })),
+    )
+    expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument()
+    expect(screen.queryByText('No invoices found')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear Filters' }))
+    expect(screen.getByPlaceholderText('Search invoices...')).toHaveValue('')
+    expect(await screen.findByText('No invoices found')).toBeInTheDocument()
+  })
+})
+
 describe('InvoicesPage — instructor generate (invoice redesign)', () => {
   beforeEach(() => {
     vi.clearAllMocks()

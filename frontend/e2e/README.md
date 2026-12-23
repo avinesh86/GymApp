@@ -61,7 +61,8 @@ Elements and the server then calls Stripe, so a real test needs Stripe *test*
 keys — including `VITE_STRIPE_PUBLISHABLE_KEY`, which Vite bakes in at build
 time. Worth adding once those exist.
 
-**Invoices.** The flow is covered by API-level tests in
+**Invoices.** Searching the list is covered (`18-search.spec.ts`). The
+approval and payment flow is covered by API-level tests in
 `tests/test_e2e_attendance_and_invoicing.py`; the click-through version is
 still to write.
 

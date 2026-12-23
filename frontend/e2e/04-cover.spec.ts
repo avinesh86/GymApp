@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test'
-import { goToSection, openFirstClass, showWeekOf, signIn, upcomingClassDate } from './helpers'
+import { expect, test, type Page } from '@playwright/test'
+import { dialog, expectToast, goToSection, openFirstClass, showWeekOf, signIn, upcomingClassDate } from './helpers'
 
 /**
  * Cover, end to end through the interface.
@@ -11,6 +11,19 @@ import { goToSection, openFirstClass, showWeekOf, signIn, upcomingClassDate } fr
  * otherwise. Neither is visible to a test that checks the API alone — both
  * need a browser clicking the button.
  */
+
+/**
+ * Opens the first request on the board: a live one, as those are listed first.
+ *
+ * Waits for the board to load. These tests used to ask `isVisible()`, which
+ * answers at once, so they found an empty page and skipped themselves. The
+ * tests above raise requests, so an empty board is a failure, not a skip.
+ */
+async function openFirstRequest(page: Page) {
+  const viewDetails = page.getByRole('button', { name: 'View Details' }).first()
+  await expect(viewDetails, 'the board should list the requests raised above').toBeVisible()
+  await viewDetails.click()
+}
 
 test.describe.serial('cover', () => {
   test('a class can be given an instructor', async ({ page }) => {
@@ -86,10 +99,7 @@ test.describe.serial('cover', () => {
     await signIn(page)
     await goToSection(page, 'Cover Board')
 
-    const viewDetails = page.getByRole('button', { name: 'View Details' }).first()
-    test.skip(!(await viewDetails.isVisible().catch(() => false)), 'no requests on the board')
-
-    await viewDetails.click()
+    await openFirstRequest(page)
 
     await expect(page.getByText('Cover Request Details')).toBeVisible()
     await expect(page.getByText(/Failed to/i)).toBeHidden()
@@ -101,12 +111,9 @@ test.describe.serial('cover', () => {
     await signIn(page)
     await goToSection(page, 'Cover Board')
 
-    const viewDetails = page.getByRole('button', { name: 'View Details' }).first()
-    test.skip(!(await viewDetails.isVisible().catch(() => false)), 'no requests on the board')
-    await viewDetails.click()
+    await openFirstRequest(page)
 
-    const panel = page.getByText(/Offer to specific instructors/i)
-    test.skip(!(await panel.isVisible().catch(() => false)), 'request is already resolved')
+    await expect(page.getByText(/Offer to specific instructors/i)).toBeVisible()
 
     // Either eligible instructors to tick, or the explanation of why there are
     // none. A blank panel would be the bad outcome.
@@ -122,18 +129,16 @@ test.describe.serial('cover', () => {
     await signIn(page)
     await goToSection(page, 'Cover Board')
 
-    const viewDetails = page.getByRole('button', { name: 'View Details' }).first()
-    test.skip(!(await viewDetails.isVisible().catch(() => false)), 'no requests on the board')
-    await viewDetails.click()
+    await openFirstRequest(page)
 
-    const cancel = page.getByRole('button', { name: /Cancel this request/i })
-    test.skip(!(await cancel.isVisible().catch(() => false)), 'request is not cancellable')
-
-    await cancel.click()
+    await page.getByRole('button', { name: /Cancel this request/i }).click()
     await page.getByRole('textbox').last().fill('Cancelled by the end-to-end tests')
     await page.getByRole('button', { name: /Confirm cancellation/i }).click()
 
+    await expectToast(page, 'Cover request cancelled')
     await expect(page.getByText(/Failed to cancel/i)).toBeHidden()
+    // The popup now shows the reason that was given.
+    await expect(dialog(page).getByText('Cancelled by the end-to-end tests')).toBeVisible()
   })
 
   test('the board still loads after a cancellation', async ({ page }) => {
@@ -150,12 +155,16 @@ test.describe.serial('cover', () => {
     await signIn(page)
     await goToSection(page, 'Cover Board')
 
-    const remove = page.getByRole('button', { name: /Remove from the board/i }).first()
-    test.skip(!(await remove.isVisible().catch(() => false)), 'nothing resolved to clear')
+    // The request cancelled above, by its reason.
+    const cancelled = page.getByText('Cancelled by the end-to-end tests')
+    await expect(cancelled.first()).toBeVisible()
+    const before = await cancelled.count()
 
-    page.once('dialog', (dialog) => dialog.accept())
-    await remove.click()
+    page.once('dialog', (confirmation) => confirmation.accept())
+    await page.getByRole('button', { name: /Remove from the board/i }).first().click()
 
+    await expectToast(page, 'Removed from the board')
     await expect(page.getByText(/Failed to remove/i)).toBeHidden()
+    await expect(cancelled).toHaveCount(before - 1)
   })
 })

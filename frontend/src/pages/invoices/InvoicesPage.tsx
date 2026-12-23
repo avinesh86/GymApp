@@ -57,6 +57,12 @@ export function InvoicesPage() {
 
   const search = useDebounce(searchInput, 300)
 
+  function clearFilters() {
+    setSearchInput('')
+    setStatusFilter('')
+    setPage(1)
+  }
+
   const { mutate: generate, isPending: isGenerating } = useMutation({
     mutationFn: () => generateInvoice({ period_start: genStart, period_end: genEnd }),
     onSuccess: (invoice) => {
@@ -169,6 +175,13 @@ export function InvoicesPage() {
         <h2 className="text-sm font-semibold text-gray-700 mb-3">All Invoices</h2>
         {allLoading ? (
           <PageSpinner />
+        ) : allInvoices.length === 0 && (searchInput || statusFilter) ? (
+          <EmptyState
+            icon={<FileText className="h-12 w-12" />}
+            title="No invoices match these filters"
+            description="Try a different name, invoice number or status, or clear them to see every invoice"
+            action={{ label: 'Clear Filters', onClick: clearFilters }}
+          />
         ) : allInvoices.length === 0 ? (
           <EmptyState
             icon={<FileText className="h-12 w-12" />}
