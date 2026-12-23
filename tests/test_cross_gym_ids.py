@@ -6,6 +6,7 @@ an id has to refuse the ones from other gyms.
 
 import importlib
 import pkgutil
+from types import SimpleNamespace
 
 import pytest
 from rest_framework import serializers
@@ -14,18 +15,22 @@ from rest_framework.test import APIClient
 
 import apps
 from apps.attendance.models import AttendanceRecord
+from apps.attendance.serializers import AttendanceRecordSerializer
 from apps.core.serializers import SameTenantMixin
 from apps.facilities.models import ChecklistTemplate, Equipment, FaultReport
 from apps.notifications.models import NotificationPreference
 from apps.staff.models import StaffAvailability, StaffClassTypeCapability, StaffPayRateOverride
+from apps.tenants.models import Tenant
 from apps.whatsapp.models import StaffWhatsAppConsent
 from tests.factories import (
     AttendanceRecordFactory,
     ClassTypeFactory,
+    MembershipFactory,
     SiteFactory,
     StaffProfileFactory,
     TenantSettingsFactory,
     TimetableEventFactory,
+    UserFactory,
 )
 
 NO_SUCH_ID = 999_999
@@ -200,7 +205,7 @@ class TestWhatsAppConsent:
 
 
 class TestFacilities:
-    """Already refused by Facilities' own checks; kept refused here."""
+    """These were refused before, but in words that gave away which ids exist."""
 
     @pytest.fixture(autouse=True)
     def switched_on(self, tenant):
@@ -227,29 +232,59 @@ class TestFacilities:
         ("checklists", CHECKLIST, "equipment", "equipment"),
     ])
     def test_refused(self, api, theirs, path, body, field, record):
-        response = api.post(
-            f"/api/v1/facilities/{path}/", {**body, field: theirs[record].pk}, format="json"
+        assert_same_as_missing(
+            lambda pk: api.post(f"/api/v1/facilities/{path}/", {**body, field: pk}, format="json"),
+            field,
+            theirs[record].pk,
         )
-        assert_refused(response, field)
 
     def test_checklist_item_equipment(self, api, theirs):
-        items = [{"text": "Lights", "equipment": theirs["equipment"].pk}]
-        response = api.post("/api/v1/facilities/checklists/", {**self.CHECKLIST, "items": items}, format="json")
-        assert_refused(response, "items")
+        def send(pk):
+            items = [{"text": "Lights", "equipment": pk}]
+            return api.post("/api/v1/facilities/checklists/", {**self.CHECKLIST, "items": items}, format="json")
+
+        assert_same_as_missing(send, "items", theirs["equipment"].pk)
         assert not ChecklistTemplate.objects.exists()
         assert not FaultReport.objects.exists()
 
 
-# ─── Every serializer, including ones not written yet ────────────────────────
+class _PersonSerializer(SameTenantMixin, serializers.ModelSerializer):
+    class Meta:
+        model = FaultReport
+        fields = ["resolved_by"]
 
-# Serializers that refuse other gyms' ids their own way, each covered above.
-OWN_CHECK = {
-    "EquipmentSerializer",
-    "FaultReportSerializer",
-    "FaultBoardSerializer",
-    "ChecklistTemplateSerializer",
-    "ChecklistItemSerializer",  # checked by ChecklistTemplateSerializer.validate_items
+
+def test_people_are_matched_on_membership(tenant, other_tenant):
+    """Someone whose home gym is elsewhere still counts if they belong here."""
+    ours = UserFactory(tenant=other_tenant)
+    MembershipFactory(user=ours, tenant=tenant)
+    left = UserFactory(tenant=other_tenant)
+    MembershipFactory(user=left, tenant=tenant, is_active=False)
+    theirs = UserFactory(tenant=other_tenant)
+
+    def accepted(user):
+        context = {"request": SimpleNamespace(tenant=tenant)}
+        return _PersonSerializer(data={"resolved_by": user.pk}, context=context).is_valid()
+
+    assert [accepted(u) for u in (ours, left, theirs)] == [True, False, False]
+
+
+def test_no_id_is_accepted_without_a_request(past_event):
+    serializer = AttendanceRecordSerializer(data={"event": past_event.pk, "count": 5})
+    assert not serializer.is_valid()
+    assert "event" in serializer.errors
+
+
+# ─── Every serializer that links to a record, including future ones ──────────
+#
+# Not seen here: ids taken as plain numbers (IntegerField, request.data). Those
+# views must filter by request.tenant themselves.
+
+# Links that are deliberately not limited to one gym, and why.
+ALLOWED = {
+    ("apps.tenants.serializers.TenantDomainSerializer", "tenant"): "the gym itself; no view uses it",
 }
+GYM_ID = 987_654_321
 
 
 def _all_serializers():
@@ -262,25 +297,31 @@ def _all_serializers():
             yield sub
             yield from below(sub)
 
-    return {c for c in below(serializers.ModelSerializer) if c.__module__.startswith("apps.")}
+    for cls in set(below(serializers.Serializer)):
+        # A shared ModelSerializer base with no model can't be built; the
+        # serializers that extend it are checked.
+        abstract = issubclass(cls, serializers.ModelSerializer) and not hasattr(
+            getattr(cls, "Meta", None), "model"
+        )
+        if cls.__module__.startswith("apps.") and not abstract:
+            yield cls
 
 
-def _writable_links(cls):
-    """Names of the fields that take the id of a record belonging to a gym."""
-    for name, field in cls().fields.items():
-        relation = field.child_relation if isinstance(field, ManyRelatedField) else field
-        if field.read_only or not isinstance(relation, RelatedField):
-            continue
-        if any(f.name == "tenant" for f in relation.queryset.model._meta.get_fields()):
-            yield name
-
-
-def test_every_serializer_that_takes_an_id_checks_its_gym():
-    unchecked = {
-        f"{cls.__module__}.{cls.__name__}": links
-        for cls in _all_serializers()
-        if not issubclass(cls, SameTenantMixin)
-        and cls.__name__ not in OWN_CHECK
-        and (links := list(_writable_links(cls)))
-    }
-    assert not unchecked, f"Add SameTenantMixin (apps/core/serializers.py) to: {unchecked}"
+def test_every_link_is_looked_up_in_this_gym_only():
+    """Builds each serializer for a made-up gym and checks that gym's id is in
+    the lookup, so it tests what happens rather than which class is used."""
+    request = SimpleNamespace(tenant=Tenant(pk=GYM_ID))
+    links, unlimited = 0, set()
+    for cls in _all_serializers():
+        for name, field in cls(context={"request": request}).fields.items():
+            relation = field.child_relation if isinstance(field, ManyRelatedField) else field
+            if field.read_only or not isinstance(relation, RelatedField):
+                continue
+            links += 1
+            if str(GYM_ID) not in str(relation.queryset.all().query):
+                unlimited.add((f"{cls.__module__}.{cls.__name__}", name))
+    assert links > 20
+    assert unlimited == set(ALLOWED), (
+        "These accept another gym's ids. Put SameTenantMixin (apps/core/serializers.py) "
+        "first in the serializer's bases."
+    )

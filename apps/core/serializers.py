@@ -1,9 +1,11 @@
+from django.contrib.auth import get_user_model
 from rest_framework.relations import ManyRelatedField, RelatedField
 
 
 class SameTenantMixin:
     """
-    For ModelSerializers: refuses links to another gym's records.
+    Refuses links to another gym's records. Goes before the serializer class:
+    ``class ThingSerializer(SameTenantMixin, serializers.ModelSerializer)``.
 
     DRF looks a submitted id up across every tenant, so without this a class,
     invoice or absence could be pointed at another gym's staff. The lookup
@@ -13,8 +15,8 @@ class SameTenantMixin:
     Without a request in the context no id is accepted: pass
     ``context={"request": request}`` when building one of these by hand.
 
-    Links to a User are matched on their home gym, which is wrong for someone
-    who belongs to several: check their membership instead.
+    A person can belong to several gyms, so users are matched on membership.
+    Models with no gym of their own (e.g. ChecklistItem) aren't covered.
     """
 
     def get_fields(self):
@@ -24,7 +26,11 @@ class SameTenantMixin:
             relation = field.child_relation if isinstance(field, ManyRelatedField) else field
             if not isinstance(relation, RelatedField) or relation.queryset is None:
                 continue
-            if any(f.name == "tenant" for f in relation.queryset.model._meta.get_fields()):
+            if relation.queryset.model is get_user_model():
+                relation.queryset = relation.queryset.filter(
+                    memberships__tenant=tenant, memberships__is_active=True
+                )
+            elif any(f.name == "tenant" for f in relation.queryset.model._meta.get_fields()):
                 # tenant is None matches nothing, as the column is required.
                 relation.queryset = relation.queryset.filter(tenant=tenant)
         return fields
