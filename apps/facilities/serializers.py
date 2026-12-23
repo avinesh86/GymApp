@@ -13,8 +13,8 @@ def _person(user) -> str:
     return user.full_name or user.email
 
 
+# Refuses a site or machine from another gym, or a deleted machine.
 class _TenantScopedRelations(SameTenantMixin):
-    """Refuse a site or machine from another gym, or a deleted machine."""
 
     def _tenant(self):
         return self.context["request"].tenant

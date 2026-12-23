@@ -325,3 +325,8 @@ def test_every_link_is_looked_up_in_this_gym_only():
         "These accept another gym's ids. Put SameTenantMixin (apps/core/serializers.py) "
         "first in the serializer's bases."
     )
+
+
+def test_the_check_is_not_described_in_the_public_api_docs():
+    # The docs are open to anyone and repeat inherited docstrings.
+    assert SameTenantMixin.__doc__ is None
