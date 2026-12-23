@@ -49,9 +49,29 @@ describe('InvoicesPage — searching', () => {
     expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument()
     expect(screen.queryByText('No invoices found')).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Clear Filters' }))
+    // One beside the filters, one in the message.
+    const clear = screen.getAllByRole('button', { name: 'Clear Filters' })
+    expect(clear).toHaveLength(2)
+    await userEvent.click(clear[1])
     expect(screen.getByPlaceholderText('Search invoices...')).toHaveValue('')
+    // Still showing the old results, so not "no invoices" yet.
+    expect(screen.queryByText('No invoices found')).not.toBeInTheDocument()
     expect(await screen.findByText('No invoices found')).toBeInTheDocument()
+  })
+
+  it('says a search failed rather than that nothing matched', async () => {
+    renderPage()
+    await screen.findByText('No invoices found')
+
+    vi.mocked(listInvoices).mockRejectedValue(new Error('500'))
+    await userEvent.type(screen.getByPlaceholderText('Search invoices...'), 'aroha')
+
+    expect(await screen.findByText("Couldn't load invoices")).toBeInTheDocument()
+    expect(screen.queryByText('No invoices match these filters')).not.toBeInTheDocument()
+
+    vi.mocked(listInvoices).mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument()
   })
 })
 

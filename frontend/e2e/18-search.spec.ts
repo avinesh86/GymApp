@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { dialog, expectToast, goToSection, isoDay, named, OWNER, signIn } from './helpers'
+import { dialog, expectToast, goToSection, isoDay, OWNER, signIn } from './helpers'
 
 /**
  * The search boxes on Staff and Invoices. Both used to send what was typed to
@@ -11,7 +11,11 @@ import { dialog, expectToast, goToSection, isoDay, named, OWNER, signIn } from '
  */
 
 const INSTRUCTOR = { email: 'e2e-instructor@example.com', password: OWNER.password }
-const NAME = named('Searchable')
+/**
+ * Not unique to the run, unlike other names: this login can only have one
+ * profile, so a retry (which reruns this file from the top) must find it again.
+ */
+const NAME = 'E2E Searchable'
 /** The numbers of the two invoices made below. */
 const numbers: string[] = []
 
@@ -39,7 +43,9 @@ async function generateInvoice(page: Page, from: Date, to: Date) {
   await page.getByLabel('Period start').fill(isoDay(from))
   await page.getByLabel('Period end').fill(isoDay(to))
   await dialog(page).getByRole('button', { name: 'Generate', exact: true }).click()
-  await expectToast(page, 'Draft invoice generated')
+  // Generating opens the new invoice. Leave the list before reading a number,
+  // or it could be another invoice's.
+  await expect(page.getByPlaceholder('Search invoices...')).toBeHidden()
   const number = await page.getByText(/INV-\d{8}-[A-Z]{4}/).first().textContent()
   return number!.match(/INV-\d{8}-[A-Z]{4}/)![0]
 }
@@ -49,16 +55,21 @@ test.describe.serial('search', () => {
     await signIn(page)
     await goToSection(page, 'Staff')
 
-    await page.getByRole('button', { name: /Add Staff/i }).first().click()
-    await page.getByLabel('First Name').fill('E2E')
-    await page.getByLabel('Last Name').fill(NAME.replace('E2E ', ''))
-    await page.getByLabel('Email').fill(INSTRUCTOR.email)
-    await page.getByLabel('Role').selectOption({ label: 'Instructor' })
-    await page.getByRole('button', { name: 'Save', exact: true }).click()
-    await expectToast(page, 'Staff member added')
+    // The instructor added in 03, so the list has loaded.
+    await expect(staffCards(page).filter({ hasText: /E2E Instructor/ }).first()).toBeVisible()
+    const me = staffCards(page).filter({ hasText: NAME })
+    if ((await me.count()) === 0) {
+      await page.getByRole('button', { name: /Add Staff/i }).first().click()
+      await page.getByLabel('First Name').fill('E2E')
+      await page.getByLabel('Last Name').fill('Searchable')
+      await page.getByLabel('Email').fill(INSTRUCTOR.email)
+      await page.getByLabel('Role').selectOption({ label: 'Instructor' })
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await expectToast(page, 'Staff member added')
+    }
 
-    // The instructor added in 03 is listed beside the new one until we search.
-    await expect(staffCards(page).filter({ hasText: NAME })).toBeVisible()
+    // Both are listed until we search.
+    await expect(me).toBeVisible()
     await expect(staffCards(page).filter({ hasText: /E2E Instructor/ }).first()).toBeVisible()
 
     await page.getByPlaceholder('Search staff...').fill('searchable')
@@ -73,6 +84,7 @@ test.describe.serial('search', () => {
       new Date(today.getFullYear(), today.getMonth() + offset, day)
     numbers.push(await generateInvoice(page, month(-2, 1), month(-1, 0)))
     numbers.push(await generateInvoice(page, month(-1, 1), month(0, 0)))
+    expect(numbers[0]).not.toBe(numbers[1])
 
     await goToSection(page, 'Invoices')
     await expect(invoiceCards(page).filter({ hasText: numbers[0] })).toBeVisible()
@@ -100,7 +112,7 @@ test.describe.serial('search', () => {
 
     // And the way out of a search that finds nothing.
     await search.fill('nobody-by-this-name')
-    await page.getByRole('button', { name: 'Clear Filters' }).click()
+    await page.getByRole('button', { name: 'Clear Filters' }).last().click()
     await expect(search).toHaveValue('')
     await expect(invoiceCards(page).filter({ hasText: numbers[0] })).toBeVisible()
   })
