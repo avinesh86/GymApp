@@ -11,9 +11,11 @@ import {
   removeUserFromGym,
   sendUserPasswordReset,
 } from '../../../api/settings'
+import { useAuth } from '../../../hooks/useAuth'
 import type { User } from '../../../types'
 import { Button } from '../../../components/ui/Button'
 import { Badge } from '../../../components/ui/Badge'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { Modal } from '../../../components/ui/Modal'
 import { Input } from '../../../components/ui/Input'
 import { Select } from '../../../components/ui/Select'
@@ -36,16 +38,41 @@ const ROLE_LABELS: Record<string, string> = {
   instructor: 'Instructor', class_count_admin: 'Class Count Admin',
 }
 
+/** What the server said was wrong. It arrives as { detail: { <field>: [message] } }. */
+function reasonFor(err: unknown): string | undefined {
+  const response = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response
+  // A crash says nothing useful. 502 is ours: an email that couldn't be sent.
+  if ((response?.status ?? 0) >= 500 && response?.status !== 502) return undefined
+  const detail = response?.data?.detail
+  const first = typeof detail === 'string' ? detail : Object.values((detail ?? {}) as Record<string, unknown>).flat()[0]
+  return typeof first === 'string' ? first : undefined
+}
+
+// Longer than usual: these say what to do instead.
+function showFailure(what: string, err: unknown) {
+  const reason = reasonFor(err)
+  toast.error(reason ? `${what}: ${reason}` : what, { duration: 8000 })
+}
+
+const iconButton =
+  'inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-400 transition-colors'
+
 export function AccessTab() {
   const queryClient = useQueryClient()
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['users'] })
+    // The Staff page shows roles and who is still to accept.
+    queryClient.invalidateQueries({ queryKey: ['staff'] })
+  }
   const [showInvite, setShowInvite] = useState(false)
   const [editUser, setEditUser] = useState<User | null>(null)
+  const [removing, setRemoving] = useState<User | null>(null)
+  const { user: me } = useAuth()
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteFirst, setInviteFirst] = useState('')
   const [inviteLast, setInviteLast] = useState('')
   const [inviteRole, setInviteRole] = useState('instructor')
-  const [invitePassword, setInvitePassword] = useState('')
   const [editRole, setEditRole] = useState('instructor')
 
   const [page, setPage] = useState(1)
@@ -65,61 +92,69 @@ export function AccessTab() {
         first_name: inviteFirst,
         last_name: inviteLast,
         role: inviteRole,
-        password: invitePassword,
       }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
-      toast.success('User added successfully')
+    onSuccess: ({ invite_sent, restored, must_accept }) => {
+      refresh()
+      if (restored && invite_sent !== false) {
+        toast.success(`${inviteEmail} is back in this gym${invite_sent ? '. Invite sent again.' : ''}`)
+      } else if (invite_sent && must_accept) {
+        toast.success(`${inviteEmail} already has a login, so they'll get an email to accept first.`, { duration: 8000 })
+      } else if (invite_sent) toast.success(`Invite sent to ${inviteEmail}`)
+      else {
+        toast.error("User added, but the invite email couldn't be sent. Use the send button beside their name to try again.", {
+          duration: 8000,
+        })
+      }
       setShowInvite(false)
       setInviteEmail('')
       setInviteFirst('')
       setInviteLast('')
-      setInvitePassword('')
     },
-    onError: () => toast.error('Failed to add user'),
+    onError: (err) => showFailure('Failed to add user', err),
   })
 
   const { mutate: changeRole, isPending: isUpdating } = useMutation({
     mutationFn: () => updateUser(editUser!.id, { role: editRole as never }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
+      refresh()
       toast.success('Role updated')
       setEditUser(null)
     },
-    onError: () => toast.error('Failed to update role'),
+    onError: (err) => showFailure('Failed to update role', err),
   })
 
   const { mutate: deactivate } = useMutation({
     mutationFn: (id: number) => deactivateUser(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
+      refresh()
       toast.success('User deactivated')
     },
-    onError: () => toast.error('Failed to deactivate user'),
+    onError: (err) => showFailure('Failed to deactivate user', err),
   })
 
   const { mutate: reactivate } = useMutation({
     mutationFn: (id: number) => reactivateUser(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
+      refresh()
       toast.success('User reactivated')
     },
-    onError: () => toast.error('Failed to reactivate user'),
+    onError: (err) => showFailure('Failed to reactivate user', err),
   })
 
-  const { mutate: removeFromGym } = useMutation({
+  const { mutate: removeFromGym, isPending: isRemoving } = useMutation({
     mutationFn: (id: number) => removeUserFromGym(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
-      toast.success('User removed from this gym')
+      refresh()
+      toast.success(removing?.invited ? 'Invite cancelled' : 'User removed from this gym')
+      setRemoving(null)
     },
-    onError: () => toast.error('Failed to remove user'),
+    onError: (err) => showFailure('Failed to remove user', err),
   })
 
   const { mutate: sendReset } = useMutation({
-    mutationFn: (id: number) => sendUserPasswordReset(id),
-    onSuccess: () => toast.success('Password reset link sent'),
-    onError: () => toast.error('Failed to send reset link'),
+    mutationFn: (user: User) => sendUserPasswordReset(user.id),
+    onSuccess: (_, user) => toast.success(user.invited ? 'Invite sent again' : 'Password reset link sent'),
+    onError: (err, user) => showFailure(user.invited ? 'Failed to send invite' : 'Failed to send reset link', err),
   })
 
   const columns = [
@@ -128,7 +163,7 @@ export function AccessTab() {
       header: 'Name',
       render: (user: User) => (
         <span className="font-medium text-gray-900">
-          {user.first_name} {user.last_name}
+          {user.invited ? '—' : `${user.first_name} ${user.last_name}`}
         </span>
       ),
     },
@@ -148,9 +183,13 @@ export function AccessTab() {
       key: 'status',
       header: 'Status',
       render: (user: User) => (
-        <Badge variant={user.is_active ? 'green' : 'grey'} dot>
-          {user.is_active ? 'Active' : 'Inactive'}
-        </Badge>
+        user.invited ? (
+          <Badge variant="yellow" dot>Waiting to accept</Badge>
+        ) : (
+          <Badge variant={user.is_active ? 'green' : 'grey'} dot>
+            {user.is_active ? 'Active' : 'Inactive'}
+          </Badge>
+        )
       ),
     },
     {
@@ -160,45 +199,47 @@ export function AccessTab() {
         <div className="flex items-center gap-1">
           <button
             onClick={() => { setEditUser(user); setEditRole(user.role) }}
-            className="p-1.5 text-gray-400 hover:text-cyan-600 rounded-lg hover:bg-cyan-50 transition-colors"
+            title="Change role"
+            aria-label={`Change role for ${user.email}`}
+            className={`${iconButton} hover:bg-cyan-50 hover:text-cyan-600`}
           >
             <Edit2 className="h-4 w-4" />
           </button>
-          {user.is_active && (
+          {(user.is_active || user.invited) && (
             <button
-              onClick={() => sendReset(user.id)}
-              title="Send password reset link"
-              className="p-1.5 text-gray-400 hover:text-cyan-600 rounded-lg hover:bg-cyan-50 transition-colors"
+              onClick={() => sendReset(user)}
+              title={user.invited ? 'Send invite again' : 'Send password reset link'}
+              aria-label={`${user.invited ? 'Send invite again' : 'Send password reset link'} to ${user.email}`}
+              className={`${iconButton} hover:bg-cyan-50 hover:text-cyan-600`}
             >
               <KeyRound className="h-4 w-4" />
             </button>
           )}
-          {user.is_active && user.role !== 'owner' && (
+          {user.is_active && !user.invited && user.role !== 'owner' && user.id !== me?.id && (
             <button
               onClick={() => deactivate(user.id)}
-              className="text-xs text-red-500 hover:underline px-2"
+              aria-label={`Deactivate ${user.email}`}
+              className="min-h-[44px] px-3 text-xs text-red-500 hover:underline"
             >
               Deactivate
             </button>
           )}
-          {!user.is_active && (
+          {!user.is_active && !user.invited && (
             <button
               onClick={() => reactivate(user.id)}
               title="Reactivate this user"
-              className="p-1.5 text-gray-400 hover:text-cyan-600 rounded-lg hover:bg-cyan-50 transition-colors"
+              aria-label={`Reactivate ${user.email}`}
+              className={`${iconButton} hover:bg-cyan-50 hover:text-cyan-600`}
             >
               <RotateCcw className="h-4 w-4" />
             </button>
           )}
-          {!user.is_active && user.role !== 'owner' && (
+          {user.role !== 'owner' && user.id !== me?.id && (
             <button
-              onClick={() => {
-                if (confirm(`Remove ${user.email} from this gym? Their access to other gyms is unaffected.`)) {
-                  removeFromGym(user.id)
-                }
-              }}
-              title="Remove from this gym"
-              className="p-1.5 text-gray-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+              onClick={() => setRemoving(user)}
+              title={user.invited ? 'Cancel invite' : 'Remove from this gym'}
+              aria-label={user.invited ? `Cancel invite to ${user.email}` : `Remove ${user.email} from this gym`}
+              className={`${iconButton} hover:bg-red-50 hover:text-red-600`}
             >
               <Trash2 className="h-4 w-4" />
             </button>
@@ -240,7 +281,7 @@ export function AccessTab() {
         footer={
           <div className="flex justify-end gap-3">
             <Button variant="secondary" onClick={() => setShowInvite(false)}>Cancel</Button>
-            <Button onClick={() => invite()} isLoading={isInviting}>Send Invite</Button>
+            <Button onClick={() => invite()} isLoading={isInviting} disabled={!inviteEmail.trim()}>Send Invite</Button>
           </div>
         }
       >
@@ -251,16 +292,24 @@ export function AccessTab() {
           </div>
           <Input label="Email" type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
           <Select label="Role" value={inviteRole} onChange={(e) => setInviteRole(e.target.value)} options={ROLE_OPTIONS} />
-          <Input
-            label="Temporary Password"
-            type="password"
-            value={invitePassword}
-            onChange={(e) => setInvitePassword(e.target.value)}
-            placeholder="Min. 8 characters"
-            hint="Share this with the user — they can change it after logging in."
-          />
+          <p className="text-sm text-gray-500">We'll email them a link to choose their own password, unless they already have one.</p>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={!!removing}
+        onClose={() => setRemoving(null)}
+        onConfirm={() => removing && removeFromGym(removing.id)}
+        title={removing?.invited ? 'Cancel this invite?' : 'Remove from this gym?'}
+        message={
+          removing?.invited ? `${removing.email} won't be able to join from the link they were sent, and any staff profile here is made inactive. You can invite them again.` :
+          `${removing?.email} will lose access to this gym. If they don't belong to another gym, ` +
+          'their login is turned off too. To undo this, invite them again.'
+        }
+        confirmLabel={removing?.invited ? 'Cancel invite' : 'Remove'}
+        cancelLabel={removing?.invited ? 'Keep it' : 'Cancel'}
+        isLoading={isRemoving}
+      />
 
       {/* Edit role modal */}
       <Modal
@@ -277,7 +326,7 @@ export function AccessTab() {
       >
         <div className="flex flex-col gap-3">
           <p className="text-sm text-gray-600">
-            Updating role for <strong>{editUser?.first_name} {editUser?.last_name}</strong>
+            Updating role for <strong>{editUser?.invited ? editUser.email : `${editUser?.first_name} ${editUser?.last_name}`}</strong>
           </p>
           <Select
             label="Role"

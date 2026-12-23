@@ -3,8 +3,12 @@
 import logging
 from typing import TYPE_CHECKING
 
+from django.db import transaction
+from django.utils import timezone
+
+from apps.users.addresses import find_login
 from apps.users.constants import UserRole
-from apps.users.emails import send_invite_email
+from apps.users.emails import send_invite_email, send_join_email
 from apps.users.models import Membership, User
 
 if TYPE_CHECKING:
@@ -22,16 +26,73 @@ def _split_name(name: str) -> tuple[str, str]:
     return parts[0], " ".join(parts[1:])
 
 
-def _ensure_membership(user: User, tenant, role: str) -> None:
-    """Make sure the user has an active membership in this gym."""
-    membership, created = Membership.objects.get_or_create(
+@transaction.atomic
+def _ensure_membership(user: User, tenant, role: str) -> Membership:
+    """Give the user a place in this gym.
+
+    A login from another gym is only invited: it opens this gym once its owner
+    accepts from their own email (apps/users/joining.py).
+    """
+    at_home = user.tenant_id == tenant.id
+    # Locked, so that accepting at the same moment isn't undone.
+    membership, created = Membership.objects.select_for_update().get_or_create(
         user=user,
         tenant=tenant,
-        defaults={"role": role, "is_active": True},
+        # An old login may have no membership at its home gym yet. Its own role
+        # is what it has there.
+        defaults={
+            "role": user.role if at_home else role,
+            "is_active": at_home,
+            "invited_at": None if at_home else timezone.now(),
+        },
     )
     if not created and not membership.is_active:
-        membership.is_active = True
-        membership.save(update_fields=["is_active"])
+        # They come back with the access asked for now, not what they had.
+        # Someone still to accept stays that way, and only the Access screen
+        # changes an invited owner or gym manager: it checks who is asking.
+        if not (membership.is_invited and membership.role in UserRole.FULL_ACCESS_ROLES):
+            membership.role = role
+        membership.is_active = not membership.is_invited
+        membership.save(update_fields=["role", "is_active"])
+    return membership
+
+
+def send_invitation(user: User, tenant, *, created: bool) -> bool | None:
+    """Email someone just added to a gym: to choose a password if their login
+    is new, or to accept if they have one from another gym. Returns whether it
+    was sent, or None if there was nothing to send."""
+    if created:
+        return send_invite_email(user)
+    membership = user.memberships.invited().filter(tenant=tenant).first()
+    return send_join_email(membership) if membership else None
+
+
+def invite_existing_login(user: User, tenant, role: str, name: str) -> bool | None:
+    """Ask someone from another gym to join, with a staff profile ready if the
+    role needs one. Returns whether the email was sent."""
+    from apps.staff.models import StaffProfile
+
+    with transaction.atomic():
+        _ensure_membership(user, tenant, role)
+        profiles = StaffProfile.objects.filter(tenant=tenant, email=user.email)
+        if profiles.exists():
+            # Cancelling an earlier invite made it inactive, and it may have
+            # been deleted since.
+            profiles.update(user=user, role=role, status=StaffProfile.Status.ACTIVE, is_deleted=False)
+        elif role in UserRole.STAFF_ROLES:
+            StaffProfile.objects.create(tenant=tenant, user=user, name=name or user.email, email=user.email, role=role)
+    return send_invitation(user, tenant, created=False)
+
+
+def cancel_invitation(user: User, tenant) -> bool:
+    """Withdraw an invite nobody has accepted. False if they just did."""
+    from apps.staff.models import StaffProfile
+
+    with transaction.atomic():
+        cancelled, _ = user.memberships.invited().filter(tenant=tenant).delete()
+        if cancelled:
+            StaffProfile.objects.filter(user=user, tenant=tenant).update(status=StaffProfile.Status.INACTIVE)
+    return bool(cancelled)
 
 
 def sync_membership_role(user: User, tenant, role: str) -> None:
@@ -54,11 +115,12 @@ def provision_user(*, email, name, tenant, role, send_invite=False) -> tuple[Use
     One global User per person (keyed by email). A person at several gyms keeps
     one login and gains a Membership per gym:
 
-    - A User with this email exists (this or another gym): reuse it, ensure a
-      membership for this gym. created=False.
+    - A User with this email exists: reuse it. If it's from another gym, they
+      are invited and join once they accept. created=False.
     - No such User: create one with an unusable password (login blocked until
-      the invite is accepted) and, when send_invite is set, email the
-      set-password link. created=True.
+      the invite is accepted). created=True.
+
+    With send_invite, emails them the link to do so.
 
     Does NOT touch StaffProfile — call before creating/saving the profile, since
     StaffProfile.user is required. Returns (user, created).
@@ -69,7 +131,7 @@ def provision_user(*, email, name, tenant, role, send_invite=False) -> tuple[Use
 
     mapped_role = UserRole.from_staff_role(role)
 
-    user = User.objects.filter(email=email).first()
+    user = find_login(email)
     created = False
     if user is None:
         first_name, last_name = _split_name(name)
@@ -85,12 +147,12 @@ def provision_user(*, email, name, tenant, role, send_invite=False) -> tuple[Use
         )
         created = True
 
+    already_invited = user.memberships.invited().filter(tenant=tenant).exists()
     _ensure_membership(user, tenant, mapped_role)
 
-    # Only brand-new accounts need an invite; an existing person added to
-    # another gym already has a password.
-    if created and send_invite:
-        send_invite_email(user)
+    # Importing the same file twice shouldn't email people twice.
+    if send_invite and not already_invited:
+        send_invitation(user, tenant, created=created)
 
     return user, created
 

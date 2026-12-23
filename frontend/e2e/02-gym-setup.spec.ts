@@ -84,6 +84,44 @@ test.describe.serial('setting up a gym', () => {
     await expect(page.getByText('E2E Owner').first()).toBeVisible()
   })
 
+  test('someone can be invited without a password, removed, and put back', async ({ page }) => {
+    const email = `invited-${Date.now()}@example.com`
+    await signIn(page)
+    await openSettingsTab(page, 'Access')
+
+    const remove = page.getByRole('button', { name: `Remove ${email} from this gym` })
+
+    async function invite(done: string) {
+      await page.getByRole('button', { name: 'Invite User' }).click()
+      const form = page.getByRole('dialog')
+      await expect(form.getByText('choose their own password')).toBeVisible()
+      await form.getByLabel('First Name').fill('A')
+      await form.getByLabel('Last Name').fill('Invited')
+      await form.getByLabel('Email').fill(email)
+      await form.getByRole('button', { name: 'Send Invite' }).click()
+      await expect(page.getByText(done)).toBeVisible()
+      await expect(form).toBeHidden()
+    }
+
+    async function removeThem() {
+      // The list is in email order, so they may be on a later page.
+      const next = page.getByRole('button', { name: 'Next' })
+      await expect(async () => {
+        if (!(await remove.isVisible()) && (await next.isVisible()) && (await next.isEnabled())) await next.click()
+        await expect(remove).toBeVisible({ timeout: 2000 })
+      }).toPass()
+      await remove.click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
+      await expect(remove).toBeHidden()
+    }
+
+    await invite(`Invite sent to ${email}`)
+    await removeThem()
+    // Inviting them again undoes it. They never chose a password, so they are emailed again.
+    await invite(`${email} is back in this gym. Invite sent again.`)
+    await removeThem()
+  })
+
   test('the new location and class type can be chosen when adding a class', async ({ page }) => {
     // The real check on steps 1 and 2: they have to be usable where they are
     // used. selectOption fails if the option is not there, which is the

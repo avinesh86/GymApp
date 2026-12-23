@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.users.addresses import EmailRefused, find_login
 from apps.users.models import Membership, User
 
 from .models import Tenant, TenantBranding, TenantDomain, TenantSettings
@@ -53,10 +54,12 @@ def _validate_signup_data(data: dict) -> dict:
     if data.get("password") and len(data["password"]) < 8:
         errors["password"] = "Password must be at least 8 characters."
 
-    if data.get("email") and User.objects.filter(
-        email=data["email"].strip().lower()
-    ).exists():
-        errors["email"] = "An account with this email already exists."
+    if data.get("email"):
+        try:
+            if find_login(data["email"]):
+                errors["email"] = "An account with this email already exists."
+        except EmailRefused as exc:
+            errors["email"] = str(exc)
 
     return errors
 

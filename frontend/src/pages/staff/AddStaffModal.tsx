@@ -85,7 +85,18 @@ export function AddStaffModal({ isOpen, onClose }: AddStaffModalProps) {
         }
       }
       queryClient.invalidateQueries({ queryKey: ['staff'] })
-      toast.success('Staff member added')
+      if (created.invite_sent === false) {
+        toast.error(
+          "Staff member added, but their invite email couldn't be sent. Send it again from Settings → Access.",
+          { duration: 8000 },
+        )
+      } else if (created.must_accept) {
+        toast.success("Staff member added. They already have a login, so they'll get an email to accept first.", {
+          duration: 8000,
+        })
+      } else {
+        toast.success('Staff member added')
+      }
       onClose()
       resetForm()
     },

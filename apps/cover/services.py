@@ -241,7 +241,7 @@ def build_tiered_offer_list(all_staff: list, event: TimetableEvent, absent_staff
 
 def _all_active_staff(tenant) -> list:
     return list(
-        StaffProfile.objects.filter(
+        StaffProfile.objects.joined().filter(
             tenant=tenant,
             status=StaffProfile.Status.ACTIVE,
             is_deleted=False,

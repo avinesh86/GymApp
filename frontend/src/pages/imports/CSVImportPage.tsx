@@ -303,6 +303,12 @@ export function CSVImportPage() {
               <p className="text-sm font-medium">Import completed successfully</p>
             </div>
           )}
+          {job.status === 'complete' && job.import_type === 'staff' && (
+            <p className="mt-2 text-sm text-gray-500">
+              Anyone who already has a login at another gym gets an email to accept before they join. The Staff page shows
+              who is still to accept.
+            </p>
+          )}
         </Card>
       )}
     </div>

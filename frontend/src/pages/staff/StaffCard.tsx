@@ -52,6 +52,7 @@ export function StaffCard({ staff, onClick, showClassTags = false }: StaffCardPr
             >
               {staff.status === 'active' ? 'Active' : staff.status ?? 'Inactive'}
             </Badge>
+            {staff.waiting_to_accept && <Badge variant="yellow">Waiting to accept</Badge>}
             <Badge variant={ROLE_VARIANTS[staff.role] ?? 'grey'}>
               {ROLE_LABELS[staff.role] ?? staff.role}
             </Badge>

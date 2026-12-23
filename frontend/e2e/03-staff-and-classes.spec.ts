@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { expectToast, goToSection, isoDay, named, showWeekOf, signIn, upcomingClassDate } from './helpers'
+import { expectToast, goToSection, isoDay, named, openSettingsTab, showWeekOf, signIn, upcomingClassDate } from './helpers'
 
 /**
  * Adding an instructor, qualifying them, and putting a class on the timetable.
@@ -130,5 +130,44 @@ test.describe.serial('staff and the timetable', () => {
     await expect(
       page.locator('p', { hasText: scheduledClassType }).first(),
     ).toBeVisible()
+  })
+
+  test('someone from another gym is asked to accept before they join', async ({ page }) => {
+    const email = 'e2e-elsewhere@example.com' // seeded, with a login at another gym
+    await signIn(page)
+    await goToSection(page, 'Staff')
+    await page.getByRole('button', { name: /Add Staff/i }).first().click()
+    await page.getByLabel('First Name').fill('E2E')
+    await page.getByLabel('Last Name').fill('Elsewhere')
+    await page.getByLabel('Email').fill(email)
+    await page.getByLabel('Role').selectOption({ label: 'Instructor' })
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.getByText("they'll get an email to accept first")).toBeVisible()
+
+    await openSettingsTab(page, 'Access')
+    // The list is in email order, so they may be on a later page.
+    const row = page.getByRole('row', { name: email })
+    const next = page.getByRole('button', { name: 'Next' })
+    await expect(async () => {
+      // Each page gets time to load before moving on, or this skips past them.
+      const here = await row.waitFor({ timeout: 3000 }).then(() => true, () => false)
+      if (!here && (await next.isVisible()) && (await next.isEnabled())) await next.click()
+      expect(here).toBe(true)
+    }).toPass()
+    await expect(row.getByText('Waiting to accept')).toBeVisible()
+    await row.getByRole('button', { name: `Send invite again to ${email}` }).click()
+    await expect(page.getByText('Invite sent again')).toBeVisible()
+
+    await row.getByRole('button', { name: `Cancel invite to ${email}` }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel invite' }).click()
+    await expect(page.getByText('Invite cancelled')).toBeVisible()
+    await expect(row).toBeHidden()
+
+    // Inviting them again from here works too.
+    await page.getByRole('button', { name: 'Invite User' }).click()
+    const form = page.getByRole('dialog')
+    await form.getByLabel('Email').fill(email)
+    await form.getByRole('button', { name: 'Send Invite' }).click()
+    await expect(page.getByText("already has a login, so they'll get an email to accept first")).toBeVisible()
   })
 })

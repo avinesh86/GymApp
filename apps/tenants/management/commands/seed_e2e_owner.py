@@ -23,6 +23,7 @@ DEFAULT_PASSWORD = "e2e-password-123"
 # A second, instructor-level login (same password) for journeys that must be
 # checked from an instructor's seat, such as reporting an equipment fault.
 INSTRUCTOR_EMAIL = "e2e-instructor@example.com"
+ELSEWHERE_EMAIL = "e2e-elsewhere@example.com"
 
 
 class Command(BaseCommand):
@@ -111,6 +112,7 @@ class Command(BaseCommand):
             )
 
             self._ensure_instructor(tenant, options["password"])
+            self._ensure_someone_from_another_gym(tenant, options["password"])
 
         if options["reset"]:
             self._clear_previous_runs(tenant)
@@ -137,6 +139,20 @@ class Command(BaseCommand):
         Membership.objects.update_or_create(
             user=user, tenant=tenant, defaults={"role": UserRole.INSTRUCTOR, "is_active": True}
         )
+
+    def _ensure_someone_from_another_gym(self, tenant, password):
+        """A login that hasn't joined `tenant`, for the invite-to-join test."""
+        from apps.tenants.models import Tenant
+
+        other, _ = Tenant.objects.get_or_create(slug="e2e-other-gym", defaults={"name": "E2E Other Gym"})
+        user, created = User.objects.get_or_create(
+            email=ELSEWHERE_EMAIL, defaults={"tenant": other, "first_name": "E2E", "last_name": "Elsewhere"}
+        )
+        if created:
+            user.set_password(password)
+            user.save()
+        Membership.objects.get_or_create(user=user, tenant=other, defaults={"role": UserRole.INSTRUCTOR})
+        Membership.objects.filter(user=user, tenant=tenant).delete()
 
     def _clear_previous_runs(self, tenant):
         """Remove what earlier runs created, so a run starts from a known state.

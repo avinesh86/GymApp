@@ -103,3 +103,27 @@ export async function setPasswordWithToken(
 ): Promise<void> {
   await apiClient.post('public/set-password/', { uid, token, password })
 }
+
+export interface JoinInvite {
+  valid: boolean
+  gym?: string
+  email?: string
+  /** Nobody has confirmed this login's email yet, so they choose a new password. */
+  needs_password?: boolean
+}
+
+/** Public: which gym an invite to join is for. Throws if we couldn't find out. */
+export async function getJoinInvite(token: string): Promise<JoinInvite> {
+  try {
+    const response = await apiClient.get<JoinInvite>('public/join/', { params: { token } })
+    return response.data
+  } catch (err) {
+    if ((err as { response?: { status?: number } })?.response?.status === 400) return { valid: false }
+    throw err
+  }
+}
+
+/** Public: accept an invite to join another gym with an existing login. */
+export async function joinGym(token: string, password?: string): Promise<void> {
+  await apiClient.post('public/join/', { token, password })
+}

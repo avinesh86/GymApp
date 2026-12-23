@@ -38,8 +38,12 @@ export async function getStaff(id: number): Promise<StaffMember> {
   return response.data
 }
 
-export async function createStaff(data: Partial<StaffMember>): Promise<StaffMember> {
-  const response = await apiClient.post<StaffMember>('staff/', data)
+/** `must_accept`: they have a login from another gym, so they join once they
+ * accept by email. `invite_sent` is null when there was nothing to send. */
+export type AddedStaff = StaffMember & { invite_sent: boolean | null; must_accept: boolean }
+
+export async function createStaff(data: Partial<StaffMember>): Promise<AddedStaff> {
+  const response = await apiClient.post<AddedStaff>('staff/', data)
   return response.data
 }
 

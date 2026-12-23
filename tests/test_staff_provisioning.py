@@ -66,9 +66,10 @@ def test_provision_reuses_global_user_across_gyms(tenant, other_tenant, mailoutb
     assert User.objects.filter(email=email).count() == 1
     # One membership per gym, role per gym.
     assert user_a.membership_for(tenant).role == "instructor"
-    assert user_a.membership_for(other_tenant).role == "gym_manager"
-    # Invite only for the first (new) account.
-    assert len(mailoutbox) == 1
+    # The second gym waits for them to accept (tests/test_joining_a_gym.py).
+    assert user_a.membership_for(other_tenant) is None
+    assert user_a.memberships.get(tenant=other_tenant).role == "gym_manager"
+    assert ["/set-password?" in m.body for m in mailoutbox] == [True, False]
 
 
 def test_role_mapping_falls_back_to_instructor(tenant):

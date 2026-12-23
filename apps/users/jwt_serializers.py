@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
+from .authentication import CONFIRMED_CLAIM
 from .models import Membership
 
 
@@ -26,6 +27,7 @@ class TenantTokenObtainPairSerializer(TokenObtainPairSerializer):
         token = super().get_token(user)
         token["tenant_id"] = user.tenant_id
         token["role"] = user.role
+        token[CONFIRMED_CLAIM] = user.email_confirmed
         return token
 
     def validate(self, attrs):

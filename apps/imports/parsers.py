@@ -74,7 +74,12 @@ def _read_csv(file_content: bytes) -> list[dict]:
 def import_staff(file_content: bytes, tenant, created_by) -> tuple[int, int, list]:
     from apps.staff.models import StaffProfile
     from apps.staff.services import provision_user
+    from apps.users.addresses import EmailRefused
+    from apps.users.constants import UserRole
 
+    # This runs in the background, where created_by.role is their home gym's.
+    membership = created_by.membership_for(tenant) if created_by else None
+    importer_role = membership.role if membership else None
     rows = _read_csv(file_content)
     success = 0
     failed = 0
@@ -92,11 +97,17 @@ def import_staff(file_content: bytes, tenant, created_by) -> tuple[int, int, lis
             if not email:
                 raise RowError("email", "email is required")
 
+            if not UserRole.may_decide(importer_role, role):
+                raise RowError("role", "only an owner or gym manager can add an owner or gym manager")
+
             # Provision the login first — StaffProfile.user is required. New
             # accounts get an invite to set their password.
-            user, _ = provision_user(
-                email=email, name=name, tenant=tenant, role=role, send_invite=True
-            )
+            try:
+                user, _ = provision_user(
+                    email=email, name=name, tenant=tenant, role=role, send_invite=True
+                )
+            except EmailRefused as exc:
+                raise RowError("email", str(exc)) from exc
 
             profile, _ = StaffProfile.objects.update_or_create(
                 tenant=tenant,
@@ -106,6 +117,7 @@ def import_staff(file_content: bytes, tenant, created_by) -> tuple[int, int, lis
                     "phone": phone,
                     "role": role,
                     "status": StaffProfile.Status.ACTIVE,
+                    "is_deleted": False,
                     "user": user,
                     "created_by": created_by,
                     "updated_by": created_by,
