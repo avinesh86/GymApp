@@ -4,14 +4,6 @@ from .models import User
 
 
 class UserSerializer(serializers.ModelSerializer):
-    # Optional on create: if omitted, a secure random password is generated.
-    # The admin must share the password with the new user out-of-band.
-    password = serializers.CharField(
-        write_only=True,
-        min_length=8,
-        required=False,
-        allow_blank=True,
-    )
     # The gyms this user belongs to. `role` above reflects the active gym
     # (synced from the token); this lists every gym so the UI can offer a
     # gym switcher.
@@ -38,36 +30,108 @@ class UserSerializer(serializers.ModelSerializer):
             "role",
             "is_active",
             "date_joined",
-            "password",
             "gyms",
         ]
         read_only_fields = ["id", "date_joined", "gyms"]
+        # validate_email says what to do instead.
+        extra_kwargs = {"email": {"validators": []}}
+
+    def validate_email(self, value):
+        user = User.objects.filter(email__iexact=value).first()
+        if user and user.membership_for(self.context["request"].tenant):
+            raise serializers.ValidationError("This person is already in this gym.")
+        if user:
+            raise serializers.ValidationError("This person already has a login. Add them on the Staff page instead.")
+        return value
 
     def create(self, validated_data):
-        import secrets
-        import string
-
-        raw_password = validated_data.pop("password", None)
-        if not raw_password:
-            alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
-            raw_password = "".join(secrets.choice(alphabet) for _ in range(16))
-
+        # They choose their own password from the link they are emailed.
         user = User(**validated_data)
-        user.set_password(raw_password)
+        user.set_unusable_password()
         user.save()
         return user
 
+
+class _FixedFieldsMixin:
+    """Refuses a change to anything read-only, instead of quietly ignoring it."""
+
+    refusal = ""
+
+    def validate(self, attrs):
+        # Only fields a login really has: extra keys are harmless.
+        refused = (set(self.initial_data) & {"password", *UserSerializer.Meta.fields}) - {
+            name for name, field in self.fields.items() if not field.read_only
+        }
+        if refused:
+            raise serializers.ValidationError({"detail": self.refusal})
+        return super().validate(attrs)
+
+
+class _RoleAtThisGymMixin:
+    """Shows someone's role at this gym. User.role is their home gym's. Needs
+    the queryset from UserViewSet."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["role"] = instance.role_here
+        return data
+
+
+class GymUserSerializer(_FixedFieldsMixin, _RoleAtThisGymMixin, serializers.ModelSerializer):
+    """Someone in the gym, as its admins see and change them.
+
+    A person has one login for every gym they belong to, so a gym decides what
+    they do there but never who can sign in as them: not the password, nor the
+    email address a password reset goes to.
+    """
+
+    refusal = "Only the person themselves can change their password, email address or name."
+
+    class Meta:
+        model = User
+        fields = ["id", "email", "first_name", "last_name", "role", "is_active", "date_joined"]
+        read_only_fields = ["id", "email", "first_name", "last_name", "date_joined"]
+
+    def validate_is_active(self, value):
+        user, request = self.instance, self.context["request"]
+        if value == user.is_active:
+            return value
+        if user.pk == request.user.pk:
+            raise serializers.ValidationError("You can't turn off your own login.")
+        if user.is_used_outside(request.tenant):
+            raise serializers.ValidationError(
+                "This person also belongs to another gym, so their login can't be turned on until that gym removes them."
+                if value
+                else "This person also belongs to another gym, so their login can't be turned off here. "
+                "Remove them from this gym instead."
+            )
+        return value
+
     def update(self, instance, validated_data):
-        password = validated_data.pop("password", None)
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        if password:
-            instance.set_password(password)
-        instance.save()
+        # The view gives the role to the membership, not to the login.
+        validated_data.pop("role", None)
+        return super().update(instance, validated_data)
+
+
+class OwnAccountSerializer(_FixedFieldsMixin, UserSerializer):
+    """The signed-in person's own account. Passwords have their own endpoint,
+    which asks for the old one; roles are for a gym's admins."""
+
+    refusal = "Only your name can be changed here."
+
+    class Meta(UserSerializer.Meta):
+        read_only_fields = ["id", "email", "role", "is_active", "date_joined", "gyms"]
+
+    def update(self, instance, validated_data):
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        # Only these: signing in put the current gym and role on the user in
+        # memory, and saving those would change their home gym.
+        instance.save(update_fields=list(validated_data))
         return instance
 
 
-class UserListSerializer(serializers.ModelSerializer):
+class UserListSerializer(_RoleAtThisGymMixin, serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "email", "first_name", "last_name", "role", "is_active", "date_joined"]
