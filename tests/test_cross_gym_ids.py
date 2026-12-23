@@ -315,6 +315,10 @@ def test_every_link_is_looked_up_in_this_gym_only():
     for cls in _all_serializers():
         for name, field in cls(context={"request": request}).fields.items():
             relation = field.child_relation if isinstance(field, ManyRelatedField) else field
+            # The mixin doesn't reach inside a ListField or DictField, so a link in
+            # one is reported below: use many=True instead.
+            while hasattr(relation, "child"):
+                relation = relation.child
             if field.read_only or not isinstance(relation, RelatedField):
                 continue
             links += 1
@@ -323,7 +327,7 @@ def test_every_link_is_looked_up_in_this_gym_only():
     assert links > 20
     assert unlimited == set(ALLOWED), (
         "These accept another gym's ids. Put SameTenantMixin (apps/core/serializers.py) "
-        "first in the serializer's bases."
+        "first in the serializer's bases, and use many=True rather than a ListField of links."
     )
 
 

@@ -15,7 +15,6 @@ def _person(user) -> str:
 
 # Refuses a site or machine from another gym, or a deleted machine.
 class _TenantScopedRelations(SameTenantMixin):
-
     def _tenant(self):
         return self.context["request"].tenant
 
