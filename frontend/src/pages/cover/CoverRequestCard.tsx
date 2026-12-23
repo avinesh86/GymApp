@@ -81,7 +81,10 @@ export function CoverRequestCard({ request, onViewDetails, onApprove, onDeny, on
       </div>
 
       {/* Bonus */}
-      {request.bonus_amount && Number(request.bonus_amount) > 0 && (
+      {Number(request.bonus_amount) > 0 && request.bonus_approved === false && (
+        <p className="mb-3 text-xs text-gray-500">${request.bonus_amount} bonus not added</p>
+      )}
+      {Number(request.bonus_amount) > 0 && request.bonus_approved !== false && (
         <div className="flex items-center gap-1.5 bg-green-50 border border-green-100 rounded-lg px-3 py-1.5 mb-3 w-fit">
           <DollarSign className="h-3.5 w-3.5 text-green-600" />
           <span className="text-sm font-semibold text-green-700">

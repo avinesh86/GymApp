@@ -1,6 +1,7 @@
 from django.utils import timezone as djtz
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
 from apps.core.timezones import tenant_timezone
 
 from .models import ClassBonus, ClassType, RecurringTimetableRule, TimetableEvent
@@ -21,7 +22,7 @@ class ClassBonusSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class ClassTypeSerializer(serializers.ModelSerializer):
+class ClassTypeSerializer(SameTenantMixin, serializers.ModelSerializer):
     bonuses = ClassBonusSerializer(many=True, read_only=True)
 
     class Meta:
@@ -35,6 +36,7 @@ class ClassTypeSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)
         # Each threshold is where a colour starts, so they must climb. Amber
         # starts at 1 or more so that nobody turning up is always red.
         def current(field):
@@ -54,7 +56,7 @@ class ClassTypeSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class RecurringTimetableRuleSerializer(serializers.ModelSerializer):
+class RecurringTimetableRuleSerializer(SameTenantMixin, serializers.ModelSerializer):
     class Meta:
         model = RecurringTimetableRule
         fields = [
@@ -65,7 +67,7 @@ class RecurringTimetableRuleSerializer(serializers.ModelSerializer):
         extra_kwargs = {"series_id": {"required": False}}
 
 
-class TimetableEventSerializer(serializers.ModelSerializer):
+class TimetableEventSerializer(SameTenantMixin, serializers.ModelSerializer):
     class_type_name = serializers.CharField(source="class_type.name", read_only=True)
     class_type_color = serializers.CharField(source="class_type.color", read_only=True)
     instructor_name = serializers.CharField(source="instructor.name", read_only=True)
@@ -131,6 +133,8 @@ class TimetableEventSerializer(serializers.ModelSerializer):
 
         We trust the stored field only for the explicit operational states
         (cancelled, needs_cover) and derive the rest:
+          - counted, but still needs cover     -> needs_cover (nobody is
+                                                  confirmed as having taught it)
           - has an attendance count            -> completed
           - in the past, no count yet          -> awaiting_attendance
           - in the future, no instructor       -> unfilled
@@ -140,7 +144,7 @@ class TimetableEventSerializer(serializers.ModelSerializer):
         if obj.status == s.CANCELLED:
             return s.CANCELLED.value
         if self.get_attendance_count(obj) is not None:
-            return s.COMPLETED.value
+            return (s.NEEDS_COVER if obj.status == s.NEEDS_COVER else s.COMPLETED).value
         if obj.end_datetime and obj.end_datetime < djtz.now():
             # Display-only status — past class still owed an attendance count.
             return "awaiting_attendance"
@@ -181,6 +185,18 @@ class TimetableEventSerializer(serializers.ModelSerializer):
 class AssignInstructorSerializer(serializers.Serializer):
     # Null / omitted unassigns the instructor.
     instructor_id = serializers.IntegerField(required=False, allow_null=True)
+    # Pay the cover bonus for a class that has already finished.
+    include_cover_bonus = serializers.BooleanField(required=False, default=False)
+
+
+class UncoveredClassSerializer(TimetableEventSerializer):
+    """Needs the queryset from cover.services.uncovered_classes()."""
+
+    cover_bonus_available = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
+    cover_bonus_earned_by = serializers.IntegerField(read_only=True)
+
+    class Meta(TimetableEventSerializer.Meta):
+        fields = [*TimetableEventSerializer.Meta.fields, "cover_bonus_available", "cover_bonus_earned_by"]
 
 
 class SeriesScopeSerializer(serializers.Serializer):

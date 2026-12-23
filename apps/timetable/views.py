@@ -1,6 +1,7 @@
 import uuid
 from datetime import date
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
@@ -22,6 +23,7 @@ from .serializers import (
     RecurringTimetableRuleSerializer,
     SeriesScopeSerializer,
     TimetableEventSerializer,
+    UncoveredClassSerializer,
     UpdateSeriesSerializer,
 )
 from .services import (
@@ -30,6 +32,7 @@ from .services import (
     delete_series,
     get_week_events,
     is_in_series,
+    lock_event,
     update_series,
 )
 
@@ -108,6 +111,10 @@ class RecurringTimetableRuleViewSet(TenantScopedMixin, ModelViewSet):
         return Response({"created": len(created)}, status=status.HTTP_200_OK)
 
 
+# The newest finished classes shown at once; the rest follow as these are settled.
+UNCOVERED_LIMIT = 50
+
+
 class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
     serializer_class = TimetableEventSerializer
     permission_classes = [IsTeamLeader]
@@ -175,6 +182,24 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
             qs = self._filter_awaiting_attendance(qs)
         return self._scope_for_instructor(qs)
 
+    @transaction.atomic
+    def perform_update(self, serializer):
+        event = serializer.instance
+        # Someone may have accepted cover since this was loaded; saving the old
+        # copy over that would put the absent instructor back on the class.
+        lock_event(event)
+        changes = serializer.validated_data
+        # Status follows from assigning, cancelling and attendance. Setting it
+        # here could mark an uncovered class completed, and so pay for it.
+        changes.pop("status", None)
+        if event.status != TimetableEvent.Status.CANCELLED and "instructor" in changes:
+            # Assigned the same way as the Assign button, so the class's cover
+            # request is settled too.
+            instructor = changes.pop("instructor")
+            if instructor != event.instructor:
+                assign_instructor(event, instructor, self.request.user)
+        super().perform_update(serializer)
+
     @action(detail=False, methods=["get"], url_path="week")
     def week(self, request):
         from_date_str = request.query_params.get("from")
@@ -203,6 +228,38 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
         serializer = self.get_serializer(events, many=True)
         return Response(serializer.data)
 
+    @action(detail=False, methods=["get"], url_path="uncovered")
+    def uncovered(self, request):
+        """Finished classes nobody is confirmed as having taught. Managers name
+        who taught, or cancel the class; until then it is on nobody's invoice."""
+        from apps.cover.services import uncovered_classes, who_could_have_taught
+
+        # The first page, unless the manager asked to see further back.
+        try:
+            limit = max(int(request.query_params.get("limit", 0)), UNCOVERED_LIMIT)
+        except ValueError:
+            limit = UNCOVERED_LIMIT
+        classes = uncovered_classes(request.tenant)
+        return Response({
+            "count": classes.count(),
+            "results": UncoveredClassSerializer(
+                classes[:limit], many=True, context=self.get_serializer_context()
+            ).data,
+            # Who could have taught them. Sent here because team leaders settle
+            # these too, and they can't open the staff list.
+            "teachers": [
+                {"id": s.pk, "name": s.name, "active": s.status == StaffProfile.Status.ACTIVE}
+                for s in who_could_have_taught(request.tenant)
+            ],
+        })
+
+    @action(detail=True, methods=["get"], url_path="cover-bonus")
+    def cover_bonus(self, request, pk=None):
+        """The bonus a manager can add when recording who covered this class."""
+        from apps.cover.services import cover_bonus_on_offer
+
+        return Response(cover_bonus_on_offer(self.get_object()))
+
     @action(detail=True, methods=["post"], url_path="assign-instructor")
     def assign_instructor_action(self, request, pk=None):
         event = self.get_object()
@@ -220,7 +277,13 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
             except StaffProfile.DoesNotExist:
                 return Response({"detail": "Instructor not found."}, status=404)
 
-        updated = assign_instructor(event, instructor, request.user)
+        try:
+            updated = assign_instructor(
+                event, instructor, request.user,
+                include_cover_bonus=serializer.validated_data["include_cover_bonus"],
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(TimetableEventSerializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="cancel")

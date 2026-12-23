@@ -1,6 +1,7 @@
 import logging
 from datetime import date, timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from apps.core.audit import log_audit
@@ -107,37 +108,87 @@ def get_week_events(tenant, from_date: date) -> list:
     )
 
 
-def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) -> TimetableEvent:
+def status_once_staffed(event: TimetableEvent) -> str:
+    """The status of a class that now has a confirmed instructor.
+
+    A class whose attendance is already in has run, so it is Completed; going
+    back to Scheduled would leave its instructor off the invoices.
+    """
+    from apps.attendance.models import AttendanceRecord
+
+    if (
+        event.status == TimetableEvent.Status.COMPLETED
+        or AttendanceRecord.objects.filter(timetable_event=event, is_deleted=False).exists()
+    ):
+        return TimetableEvent.Status.COMPLETED
+    return TimetableEvent.Status.SCHEDULED
+
+
+def lock_event(event: TimetableEvent) -> None:
+    """Hold the class for this transaction and catch up with its latest state:
+    someone may have accepted cover for it since it was loaded."""
+    TimetableEvent.objects.select_for_update().get(pk=event.pk)
+    event.refresh_from_db()
+
+
+@transaction.atomic
+def assign_instructor(
+    timetable_event: TimetableEvent, instructor, assigned_by, *, include_cover_bonus: bool = False
+) -> TimetableEvent:
     """Assign an instructor to a timetable event, or unassign when instructor is None.
 
-    Assigning marks the event scheduled; unassigning (instructor=None) marks it
-    unfilled so it surfaces as needing an instructor again.
+    Assigning marks the event scheduled (or completed, once its attendance is
+    in) and settles any cover request for it; unassigning (instructor=None)
+    marks it unfilled so it surfaces as needing an instructor again. Raises
+    ValueError for a cancelled class, which this would bring back.
+
+    `include_cover_bonus` pays the cover bonus when the class has already
+    finished; before then it is always paid.
     """
+    from apps.cover.services import settle_requests_on_assignment
+    from apps.invoices.services import release_class_lines
+
+    lock_event(timetable_event)
+    if timetable_event.status == TimetableEvent.Status.CANCELLED:
+        raise ValueError("This class has been cancelled, so its instructor can't be changed.")
     before = {"instructor_id": timetable_event.instructor_id, "status": timetable_event.status}
 
+    settle_requests_on_assignment(
+        timetable_event, instructor, assigned_by, include_bonus=include_cover_bonus
+    )
     timetable_event.instructor = instructor
     timetable_event.status = (
-        TimetableEvent.Status.SCHEDULED if instructor else TimetableEvent.Status.UNFILLED
+        status_once_staffed(timetable_event) if instructor else TimetableEvent.Status.UNFILLED
     )
     timetable_event.updated_by = assigned_by
-    timetable_event.save(update_fields=["instructor", "status", "updated_by", "updated_at"])
+    timetable_event.save(
+        update_fields=["instructor", "original_instructor", "status", "updated_by", "updated_at"]
+    )
 
     after = {
         "instructor_id": instructor.pk if instructor else None,
         "status": timetable_event.status,
     }
+    release_class_lines(timetable_event)
     log_audit(assigned_by, "assign_instructor", timetable_event, before, after)
     return timetable_event
 
 
+@transaction.atomic
 def cancel_event(timetable_event: TimetableEvent, cancelled_by, reason: str = "") -> TimetableEvent:
-    """Soft-cancels a timetable event."""
+    """Soft-cancels a timetable event, and stops any cover offers for it."""
+    from apps.cover.services import close_requests_for_cancelled_class
+    from apps.invoices.services import release_class_lines
+
+    lock_event(timetable_event)
+    close_requests_for_cancelled_class(timetable_event, cancelled_by)
     before = {"status": timetable_event.status}
 
     timetable_event.status = TimetableEvent.Status.CANCELLED
     timetable_event.notes = (timetable_event.notes + f"\nCancelled: {reason}").strip()
     timetable_event.updated_by = cancelled_by
     timetable_event.save(update_fields=["status", "notes", "updated_by", "updated_at"])
+    release_class_lines(timetable_event)
 
     after = {"status": TimetableEvent.Status.CANCELLED, "reason": reason}
     log_audit(cancelled_by, "cancel_event", timetable_event, before, after)

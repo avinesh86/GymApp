@@ -38,18 +38,27 @@ def _event(tenant, class_type, *, start, hours=1, status="scheduled"):
 
 @pytest.mark.django_db
 class TestMarkPastEventsCompleted:
-    def test_completes_past_scheduled_unfilled_needs_cover(self, tenant, class_type):
+    def test_completes_past_scheduled_and_unfilled(self, tenant, class_type):
         past = timezone.now() - timedelta(hours=3)
         scheduled = _event(tenant, class_type, start=past, status="scheduled")
         unfilled = _event(tenant, class_type, start=past, status="unfilled")
-        needs_cover = _event(tenant, class_type, start=past, status="needs_cover")
 
         completed_count = mark_past_events_completed()
 
-        assert completed_count == 3
-        for event in (scheduled, unfilled, needs_cover):
+        assert completed_count == 2
+        for event in (scheduled, unfilled):
             event.refresh_from_db()
             assert event.status == TimetableEvent.Status.COMPLETED
+
+    def test_leaves_a_class_nobody_covered_for_a_manager(self, tenant, class_type):
+        """Completing it would pay the instructor who was away."""
+        past = timezone.now() - timedelta(hours=3)
+        needs_cover = _event(tenant, class_type, start=past, status="needs_cover")
+
+        assert mark_past_events_completed() == 0
+
+        needs_cover.refresh_from_db()
+        assert needs_cover.status == TimetableEvent.Status.NEEDS_COVER
 
     def test_leaves_cancelled_and_completed_untouched(self, tenant, class_type):
         past = timezone.now() - timedelta(hours=3)

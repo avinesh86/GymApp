@@ -63,6 +63,17 @@ class CoverRequest(TenantAwareModel):
     )
     urgency = models.CharField(max_length=20, choices=Urgency.choices, default=Urgency.HIGH)
     bonus_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # False when whoever covered was only recorded after the class, and the
+    # manager didn't add the bonus. The amount is kept, so they still can.
+    bonus_approved = models.BooleanField(default=True, db_default=True)
+    # Who denying this request took off the class. They're never offered it back.
+    taken_off = models.ForeignKey(
+        "staff.StaffProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     # Why cover is needed, as typed on the request form.
     notes = models.TextField(blank=True, default="")
 

@@ -198,6 +198,7 @@ export interface TimetableEvent {
   class_type_name: string
   instructor: number | null
   instructor_name: string | null
+  original_instructor?: number | null
   original_instructor_name?: string | null
   site: number
   site_name: string
@@ -249,6 +250,10 @@ export interface CoverRequest {
   original_instructor_name: string | null
   urgency: CoverUrgency
   bonus_amount: string | null
+  /** False when a manager left the bonus off a class recorded afterwards. */
+  bonus_approved?: boolean
+  /** Another request for this class was accepted since this one was raised. */
+  already_covered?: boolean
   status: CoverRequestStatus
   notes: string
   approved_at?: string | null
@@ -307,6 +312,10 @@ export interface Invoice {
   total_amount: string
   class_count: number
   has_flagged_items?: boolean
+  /** On the list, for managers and payroll: a class here is on another invoice too. */
+  has_duplicate_classes?: boolean
+  /** On one invoice, for managers and payroll; always empty for instructors. */
+  duplicate_classes?: DuplicateClass[]
   submitted_at: string | null
   manager_approved_at?: string | null
   payroll_approved_at?: string | null
@@ -317,6 +326,18 @@ export interface Invoice {
   line_items: InvoiceLineItem[]
   approvals: ApprovalEvent[]
   approval_history: ApprovalEvent[]
+}
+
+/** A line on another invoice that pays for a class on this one. */
+export interface DuplicateClass {
+  id: number
+  timetable_event: number
+  class_name: string
+  class_time: string
+  invoice: number
+  invoice_number: string
+  invoice_status: InvoiceStatus
+  instructor_name: string
 }
 
 export interface InvoiceLineItem {

@@ -15,20 +15,35 @@ import {
 import type { CoverRequest, CoverOffer, CoverCandidate } from '../../types'
 import { CoverRequestCard } from './CoverRequestCard'
 import { CreateCoverRequestModal } from './CreateCoverRequestModal'
+import { CoverBonusOption } from './CoverBonusOption'
+import { UncoveredClassesPanel } from './UncoveredClassesPanel'
 import { PageHeader } from '../../components/shared/PageHeader'
 import { PageSpinner } from '../../components/ui/Spinner'
 import { Button } from '../../components/ui/Button'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { Modal } from '../../components/ui/Modal'
 import { Badge } from '../../components/ui/Badge'
 import { RoleGuard } from '../../components/shared/RoleGuard'
 import { SetupGuard } from '../../components/shared/SetupGuard'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { RefreshCcw } from 'lucide-react'
+import { errorDetail } from '../../lib/apiError'
 
 const TIER_LABELS: Record<string, string> = {
   '1': 'First choice',
   '2': 'Second choice',
   '3': 'Wider pool',
+}
+
+/** Says why an action failed, and reloads the board: usually someone else has
+ *  just accepted, cancelled or settled the same request. */
+function useCoverActionFailed() {
+  const queryClient = useQueryClient()
+  return (error: unknown, fallback: string) => {
+    toast.error(errorDetail(error, fallback))
+    queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
+    queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
+  }
 }
 
 /**
@@ -40,6 +55,7 @@ const TIER_LABELS: Record<string, string> = {
  */
 function ManualDispatchPanel({ request }: { request: CoverRequest }) {
   const queryClient = useQueryClient()
+  const failed = useCoverActionFailed()
   const [selected, setSelected] = useState<number[]>([])
 
   const { data: tiers, isLoading, isError } = useQuery({
@@ -58,7 +74,7 @@ function ManualDispatchPanel({ request }: { request: CoverRequest }) {
         offers_sent === 1 ? 'Offer sent' : `${offers_sent} offers sent`
       )
     },
-    onError: () => toast.error('Failed to send offers'),
+    onError: (err) => failed(err, 'Failed to send offers'),
   })
 
   function toggle(staffId: number) {
@@ -136,12 +152,39 @@ function ManualDispatchPanel({ request }: { request: CoverRequest }) {
 }
 
 
+function classHasStarted(request: CoverRequest): boolean {
+  const start = request.event_detail?.start_datetime
+  return !!start && new Date(start) <= new Date()
+}
+
+function classHasFinished(request: CoverRequest): boolean {
+  const end = request.event_detail?.end_datetime
+  return !!end && new Date(end) <= new Date()
+}
+
+function whatDenyingDoes(request: CoverRequest): string {
+  const { class_type_name: className, instructor_name: instructor } = request.event_detail
+  if (request.already_covered) {
+    return `${instructor ?? 'Someone'} is already covering ${className}, so the class itself won't change.`
+  }
+  if (!instructor) return `${className} already has no instructor. It stays that way until you assign one.`
+  return `${instructor} will be taken off ${className}, and it will have no instructor until you assign one. ` +
+    'They are only paid for it if you put them back on.'
+}
+
 export function CoverBoardPage() {
   const queryClient = useQueryClient()
+  const failed = useCoverActionFailed()
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [selectedRequest, setSelectedRequest] = useState<CoverRequest | null>(null)
   const [statusFilter, setStatusFilter] = useState('')
   const [urgencyFilter, setUrgencyFilter] = useState('')
+
+  // Whether accepting an offer for a finished class also pays its bonus
+  const [addBonus, setAddBonus] = useState(false)
+
+  // The request being denied, while asking to confirm
+  const [denying, setDenying] = useState<CoverRequest | null>(null)
 
   // Cancel flow state
   const [showCancelForm, setShowCancelForm] = useState(false)
@@ -154,14 +197,14 @@ export function CoverBoardPage() {
 
   const { mutate: acceptOffer, isPending: isAccepting } = useMutation({
     mutationFn: ({ requestId, offerId }: { requestId: number; offerId: number }) =>
-      acceptCoverOffer(requestId, offerId),
+      acceptCoverOffer(requestId, offerId, addBonus),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Offer accepted')
       setSelectedRequest(null)
     },
-    onError: () => toast.error('Failed to accept offer'),
+    onError: (err) => failed(err, 'Failed to accept offer'),
   })
 
   const { mutate: cancelRequest, isPending: isCancelling } = useMutation({
@@ -175,7 +218,7 @@ export function CoverBoardPage() {
       setShowCancelForm(false)
       setCancellationReason('')
     },
-    onError: () => toast.error('Failed to cancel cover request'),
+    onError: (err) => failed(err, 'Failed to cancel cover request'),
   })
 
   const { mutate: removeRequest } = useMutation({
@@ -185,7 +228,7 @@ export function CoverBoardPage() {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Removed from the board')
     },
-    onError: () => toast.error('Failed to remove cover request'),
+    onError: (err) => failed(err, 'Failed to remove cover request'),
   })
 
   const { mutate: approve } = useMutation({
@@ -195,18 +238,28 @@ export function CoverBoardPage() {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Cover request approved — offers sent')
     },
-    onError: () => toast.error('Failed to approve cover request'),
+    onError: (err) => failed(err, 'Failed to approve cover request'),
   })
 
-  const { mutate: deny } = useMutation({
-    mutationFn: (requestId: number) => denyCoverRequest(requestId, ''),
-    onSuccess: () => {
+  const { mutate: deny, isPending: isDenying } = useMutation({
+    mutationFn: (request: CoverRequest) => denyCoverRequest(request.id, ''),
+    onSuccess: (_, request) => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
-      toast.success('Cover request denied')
+      toast.success(
+        request.already_covered
+          ? 'Cover request denied'
+          : 'Cover request denied. The class has no instructor until you assign one.'
+      )
     },
-    onError: () => toast.error('Failed to deny cover request'),
+    onError: (err) => failed(err, 'Failed to deny cover request'),
+    onSettled: () => setDenying(null),
   })
+
+  function openDetails(request: CoverRequest) {
+    setAddBonus(false)
+    setSelectedRequest(request)
+  }
 
   const pendingRequests = allRequests.filter((r) => r.status === 'pending_approval')
   const openRequests = allRequests.filter((r) => ['open', 'offered', 'critical'].includes(r.status))
@@ -245,6 +298,8 @@ export function CoverBoardPage() {
         }
       />
 
+      <UncoveredClassesPanel />
+
       {/* Filters */}
       <div className="flex gap-2 mb-6">
         <select
@@ -275,6 +330,17 @@ export function CoverBoardPage() {
         </select>
       </div>
 
+      <ConfirmDialog
+        isOpen={!!denying}
+        onClose={() => setDenying(null)}
+        onConfirm={() => denying && deny(denying)}
+        title="Deny this cover request?"
+        message={denying ? whatDenyingDoes(denying) : ''}
+        confirmLabel="Deny request"
+        cancelLabel="Go back"
+        isLoading={isDenying}
+      />
+
       {/* Pending approval (manager-gated mode) */}
       {pendingRequests.length > 0 && (
         <section className="mb-8">
@@ -284,9 +350,9 @@ export function CoverBoardPage() {
               <CoverRequestCard
                 key={request.id}
                 request={request}
-                onViewDetails={setSelectedRequest}
+                onViewDetails={openDetails}
                 onApprove={(r) => approve(r.id)}
-                onDeny={(r) => deny(r.id)}
+                onDeny={setDenying}
               />
             ))}
           </div>
@@ -300,7 +366,7 @@ export function CoverBoardPage() {
           <EmptyState
             icon={<RefreshCcw className="h-10 w-10" />}
             title="No open cover requests"
-            description="All classes are covered. Great work!"
+            description="There are no open requests to show."
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -308,7 +374,7 @@ export function CoverBoardPage() {
               <CoverRequestCard
                 key={request.id}
                 request={request}
-                onViewDetails={setSelectedRequest}
+                onViewDetails={openDetails}
               />
             ))}
           </div>
@@ -324,7 +390,7 @@ export function CoverBoardPage() {
               <CoverRequestCard
                 key={request.id}
                 request={request}
-                onViewDetails={setSelectedRequest}
+                onViewDetails={openDetails}
                 onRemove={(r) => {
                   if (confirm('Remove this request from the board? The record is kept for reporting.')) {
                     removeRequest(r.id)
@@ -365,6 +431,11 @@ export function CoverBoardPage() {
                     <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
                     <p className="text-sm font-medium text-gray-800">
                       Why are you cancelling this request?
+                      <span className="block font-normal text-gray-500">
+                        Anyone it was offered to will no longer be able to accept it.
+                        {classHasStarted(selectedRequest) &&
+                          " This class has started, so you'll still need to say who taught it."}
+                      </span>
                     </p>
                   </div>
                   <textarea
@@ -412,6 +483,13 @@ export function CoverBoardPage() {
             {/* Offers list */}
             <div>
               <p className="text-sm font-medium text-gray-500">Offers</p>
+              {classHasFinished(selectedRequest) && Number(selectedRequest.bonus_amount) > 0
+                && ['offered', 'critical'].includes(selectedRequest.status) && (
+                <CoverBonusOption
+                  amount={selectedRequest.bonus_amount!}
+                  checked={addBonus} onChange={setAddBonus} disabled={isAccepting}
+                />
+              )}
               {selectedRequest.offers.length === 0 ? (
                 <p className="text-sm text-gray-400 mt-2">No offers yet</p>
               ) : (

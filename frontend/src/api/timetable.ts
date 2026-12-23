@@ -45,6 +45,33 @@ export async function listEventsPaginated(
   return response.data
 }
 
+export interface UncoveredClasses {
+  count: number
+  /** `cover_bonus_available`: the bonus a manager can choose to add, if any. */
+  results: (TimetableEvent & {
+    cover_bonus_available?: string | null
+    /** Who took it on beforehand, so is paid the bonus without being asked. */
+    cover_bonus_earned_by?: number | null
+  })[]
+  /** Everyone a class can be put down to, including people who have since left. */
+  teachers: { id: number; name: string; active: boolean }[]
+}
+
+/** Finished classes nobody is confirmed as having taught, newest first. Sends
+ *  the latest 50 unless a higher `limit` is given. */
+export async function listUncoveredClasses(limit?: number): Promise<UncoveredClasses> {
+  const response = await apiClient.get<UncoveredClasses>('timetable/events/uncovered/', { params: { limit } })
+  return response.data
+}
+
+/** The bonus a manager can add when recording who covered a finished class. */
+export async function getCoverBonus(eventId: number): Promise<{ amount: number; earnedBy: number | null }> {
+  const response = await apiClient.get<{ amount: string | number; earned_by: number | null }>(
+    `timetable/events/${eventId}/cover-bonus/`
+  )
+  return { amount: Number(response.data.amount), earnedBy: response.data.earned_by }
+}
+
 export async function getEvent(id: number): Promise<TimetableEvent> {
   const response = await apiClient.get<TimetableEvent>(`timetable/events/${id}/`)
   return response.data
@@ -102,10 +129,11 @@ export async function deleteEventSeries(eventId: number, scope: SeriesScope): Pr
 export async function assignInstructor(
   eventId: number,
   instructorId: number | null,
+  includeCoverBonus = false,
 ): Promise<TimetableEvent> {
   const response = await apiClient.post<TimetableEvent>(
     `timetable/events/${eventId}/assign-instructor/`,
-    { instructor_id: instructorId }
+    { instructor_id: instructorId, include_cover_bonus: includeCoverBonus }
   )
   return response.data
 }
