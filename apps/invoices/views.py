@@ -28,8 +28,8 @@ from .serializers import (
     PayRunSerializer,
 )
 from .services import (
+    ClassNotPayable,
     DuplicatesNotConfirmed,
-    TeacherNotConfirmed,
     approve_invoice,
     flag_line_item_edited,
     generate_invoice_for_instructor,
@@ -126,9 +126,9 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
                 invoice, approved_by=request.user, role=request.user.role,
                 confirmed_duplicates=serializer.validated_data["confirmed_duplicates"],
             )
-        except TeacherNotConfirmed as exc:
+        except ClassNotPayable as exc:
             return Response(
-                {"detail": str(exc), "code": "teacher_not_confirmed"}, status=status.HTTP_409_CONFLICT
+                {"detail": str(exc), "code": exc.code}, status=status.HTTP_409_CONFLICT
             )
         except DuplicatesNotConfirmed as exc:
             return Response(

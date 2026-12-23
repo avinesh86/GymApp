@@ -81,6 +81,27 @@ describe('UncoveredClassesPanel', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(5)
     await userEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
     expect(screen.getAllByRole('listitem')).toHaveLength(7)
+    expect(screen.getAllByRole('combobox')[5]).toHaveFocus()
+  })
+
+  it('confirms when the last class is settled', async () => {
+    vi.mocked(listUncoveredClasses)
+      .mockResolvedValueOnce({ count: 1, results: [spin], teachers: [{ id: 2, name: 'Cam Cover', active: true }] } as never)
+      .mockResolvedValue({ count: 0, results: [], teachers: [] })
+    vi.mocked(assignInstructor).mockResolvedValue({} as never)
+    renderPanel()
+    await userEvent.selectOptions(await screen.findByLabelText(/Who taught Spin/), 'Cam Cover')
+    await userEvent.click(screen.getByRole('button', { name: /Confirm who taught Spin/ }))
+    const done = await screen.findByText('Every finished class now has a confirmed instructor.')
+    expect(done).toHaveFocus()
+  })
+
+  it('remembers who was taken off the class', async () => {
+    vi.mocked(listUncoveredClasses).mockResolvedValue({
+      count: 1, teachers: [], results: [{ ...yoga, original_instructor_name: 'Alex Away' }],
+    } as never)
+    renderPanel()
+    expect(await screen.findByText('Cover was needed for Alex Away')).toBeInTheDocument()
   })
 
   it('points out recorded attendance before marking a class as not run', async () => {

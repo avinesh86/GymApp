@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -27,17 +27,37 @@ const SHOWN_AT_FIRST = 5
 export function UncoveredClassesPanel() {
   const { data, isError, refetch } = useQuery({ queryKey: UNCOVERED_KEY, queryFn: listUncoveredClasses })
   const [showAll, setShowAll] = useState(false)
+  const [settledSome, setSettledSome] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+
+  // "Show more" goes once pressed, so focus moves on to the first row it added.
+  useEffect(() => {
+    if (showAll) list.current?.querySelectorAll('select')[SHOWN_AT_FIRST]?.focus()
+  }, [showAll])
 
   if (isError) {
     return (
       <div role="alert" className="mb-8 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
         Couldn't check for finished classes that had no cover.
-        <Button size="sm" variant="secondary" onClick={() => refetch()}>Try again</Button>
+        <Button size="sm" variant="secondary" className="min-h-[44px]" onClick={() => refetch()}>Try again</Button>
       </div>
     )
   }
-  if (!data || data.count === 0) return null
+  if (!data) return null
+  if (data.count === 0) {
+    if (!settledSome) return null
+    return (
+      <p
+        ref={(el) => el?.focus()}
+        tabIndex={-1}
+        role="status"
+        className="mb-8 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 focus:outline-none"
+      >
+        Every finished class now has a confirmed instructor.
+      </p>
+    )
+  }
   const rows = showAll ? data.results : data.results.slice(0, SHOWN_AT_FIRST)
 
   return (
@@ -51,20 +71,20 @@ export function UncoveredClassesPanel() {
           Nobody is paid for these until you choose who taught each class, or mark it as not run.
         </p>
       </div>
-      <ul className="divide-y divide-gray-100">
+      <ul ref={list} className="divide-y divide-gray-100">
         {rows.map((event) => (
           <UncoveredRow
             key={event.id}
             event={event}
             teachers={data.teachers}
             // The row is about to go, and keyboard focus would go with it.
-            onSettled={() => heading.current?.focus()}
+            onSettled={() => { setSettledSome(true); heading.current?.focus() }}
           />
         ))}
       </ul>
       {rows.length < data.results.length && (
         <div className="border-t border-gray-100 px-4 py-2">
-          <Button size="sm" variant="secondary" onClick={() => setShowAll(true)}>
+          <Button size="sm" variant="secondary" className="min-h-[44px]" onClick={() => setShowAll(true)}>
             Show {data.results.length - rows.length} more
           </Button>
         </div>
@@ -111,6 +131,8 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
   })
   const isSaving = isConfirming || isCancelling
 
+  // Someone taken off the class is remembered as its original instructor.
+  const wasTeaching = event.instructor_name || event.original_instructor_name
   const others = teachers.filter((s) => s.id !== event.instructor)
 
   return (
@@ -122,7 +144,7 @@ function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
           {event.site_name ? ` · ${event.site_name}` : ''}
         </p>
         <p className="text-xs text-gray-500">
-          {event.instructor_name ? `Cover was needed for ${event.instructor_name}` : 'No instructor was assigned'}
+          {wasTeaching ? `Cover was needed for ${wasTeaching}` : 'No instructor was assigned'}
           {event.attendance_count != null ? ` · ${event.attendance_count} attended` : ''}
         </p>
       </div>

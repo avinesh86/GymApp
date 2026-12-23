@@ -262,7 +262,10 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
             except StaffProfile.DoesNotExist:
                 return Response({"detail": "Instructor not found."}, status=404)
 
-        updated = assign_instructor(event, instructor, request.user)
+        try:
+            updated = assign_instructor(event, instructor, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(TimetableEventSerializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="cancel")

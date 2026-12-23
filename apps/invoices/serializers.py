@@ -1,11 +1,12 @@
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
 from apps.core.timezones import format_datetime, local_date
 
 from .models import Invoice, InvoiceApproval, InvoiceLineItem, PayrollBatch, PayRun
 
 
-class InvoiceLineItemSerializer(serializers.ModelSerializer):
+class InvoiceLineItemSerializer(SameTenantMixin, serializers.ModelSerializer):
     class_name = serializers.SerializerMethodField()
     event_date = serializers.SerializerMethodField()
     duration_minutes = serializers.SerializerMethodField()
@@ -45,11 +46,6 @@ class InvoiceLineItemSerializer(serializers.ModelSerializer):
                             # Set by the system. They decide what a manager is
                             # warned about, so nobody edits them directly.
                             "is_bonus", "is_manual_adjustment", "is_flagged", "flag_reason"]
-
-    def validate_timetable_event(self, event):
-        if event is not None and event.tenant_id != self.context["request"].tenant.pk:
-            raise serializers.ValidationError("Class not found.")
-        return event
 
     def update(self, instance, validated_data):
         # Which class a line pays for is fixed once it is added.
@@ -105,7 +101,7 @@ class DuplicateClassSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class InvoiceSerializer(serializers.ModelSerializer):
+class InvoiceSerializer(SameTenantMixin, serializers.ModelSerializer):
     line_items = InvoiceLineItemSerializer(many=True, read_only=True)
     approvals = InvoiceApprovalSerializer(many=True, read_only=True)
     approval_history = InvoiceApprovalSerializer(source="approvals", many=True, read_only=True)
@@ -147,6 +143,12 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "payment_date", "payment_reference", "rejection_reason",
             "approvals", "approval_history", "created_at", "updated_at",
         ]
+
+    def update(self, instance, validated_data):
+        # Whose invoice it is and what it covers are fixed once it exists.
+        for field in ("instructor", "period_start", "period_end"):
+            validated_data.pop(field, None)
+        return super().update(instance, validated_data)
 
 
 class InvoiceListSerializer(serializers.ModelSerializer):

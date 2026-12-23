@@ -322,7 +322,7 @@ export function CoverBoardPage() {
           <EmptyState
             icon={<RefreshCcw className="h-10 w-10" />}
             title="No open cover requests"
-            description="No upcoming classes are waiting for cover."
+            description="There are no open requests to show."
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

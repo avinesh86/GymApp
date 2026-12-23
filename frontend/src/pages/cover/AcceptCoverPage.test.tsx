@@ -19,6 +19,7 @@ describe('AcceptCoverPage', () => {
 
   it.each([
     ['cancelled', 'Cover no longer needed'],
+    ['yours', "You're teaching this class"],
     ['filled', 'Slot already filled'],
     ['ended', 'This class has finished'],
     ['expired', 'This offer has expired'],

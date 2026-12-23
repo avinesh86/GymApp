@@ -222,10 +222,14 @@ def send_cover_reminders():
             CoverRequest.Status.CRITICAL,
         ],
         cover_request__tenant__is_active=True,
+        cover_request__timetable_event__is_deleted=False,
         # An offer made while someone was active outlives them being made
         # inactive; they should stop hearing about it.
         staff__status="active",
         staff__is_deleted=False,
+    ).exclude(
+        # Cancelled before cancelling a class also closed its requests.
+        cover_request__timetable_event__status="cancelled"
     ).select_related(
         "staff__user",
         "cover_request__timetable_event__class_type",
@@ -291,7 +295,8 @@ def advance_cover_requests():
         ],
         is_deleted=False,
         tenant__is_active=True,
-    ).select_related("timetable_event__class_type", "tenant", "absence")
+        timetable_event__is_deleted=False,
+    ).exclude(timetable_event__status="cancelled").select_related("timetable_event__class_type", "tenant", "absence")
 
     critical_count = 0
     escalated = 0

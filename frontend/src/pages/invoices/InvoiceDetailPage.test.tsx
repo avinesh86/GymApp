@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import toast from 'react-hot-toast'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { InvoiceDetailPage } from './InvoiceDetailPage'
@@ -162,7 +161,9 @@ describe('InvoiceDetailPage: a class on more than one invoice', () => {
     })
     renderPage()
     await userEvent.click(await screen.findByRole('button', { name: /^approve$/i }))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(detail)
+    expect(within(alert).getByRole('link', { name: 'Go to the Cover Board' })).toHaveAttribute('href', '/cover')
   })
 
   it('approves straight away when there is none', async () => {

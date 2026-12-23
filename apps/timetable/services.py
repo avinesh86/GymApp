@@ -137,12 +137,15 @@ def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) 
 
     Assigning marks the event scheduled (or completed, once its attendance is
     in) and settles any cover request for it; unassigning (instructor=None)
-    marks it unfilled so it surfaces as needing an instructor again.
+    marks it unfilled so it surfaces as needing an instructor again. Raises
+    ValueError for a cancelled class, which this would bring back.
     """
     from apps.cover.services import settle_requests_on_assignment
     from apps.invoices.services import release_class_lines
 
     lock_event(timetable_event)
+    if timetable_event.status == TimetableEvent.Status.CANCELLED:
+        raise ValueError("This class has been cancelled, so its instructor can't be changed.")
     before = {"instructor_id": timetable_event.instructor_id, "status": timetable_event.status}
 
     settle_requests_on_assignment(timetable_event, instructor, assigned_by)

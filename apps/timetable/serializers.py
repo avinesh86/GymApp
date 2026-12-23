@@ -1,6 +1,7 @@
 from django.utils import timezone as djtz
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
 from apps.core.timezones import tenant_timezone
 
 from .models import ClassBonus, ClassType, RecurringTimetableRule, TimetableEvent
@@ -21,7 +22,7 @@ class ClassBonusSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class ClassTypeSerializer(serializers.ModelSerializer):
+class ClassTypeSerializer(SameTenantMixin, serializers.ModelSerializer):
     bonuses = ClassBonusSerializer(many=True, read_only=True)
 
     class Meta:
@@ -35,6 +36,7 @@ class ClassTypeSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)
         # Each threshold is where a colour starts, so they must climb. Amber
         # starts at 1 or more so that nobody turning up is always red.
         def current(field):
@@ -54,7 +56,7 @@ class ClassTypeSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class RecurringTimetableRuleSerializer(serializers.ModelSerializer):
+class RecurringTimetableRuleSerializer(SameTenantMixin, serializers.ModelSerializer):
     class Meta:
         model = RecurringTimetableRule
         fields = [
@@ -65,7 +67,7 @@ class RecurringTimetableRuleSerializer(serializers.ModelSerializer):
         extra_kwargs = {"series_id": {"required": False}}
 
 
-class TimetableEventSerializer(serializers.ModelSerializer):
+class TimetableEventSerializer(SameTenantMixin, serializers.ModelSerializer):
     class_type_name = serializers.CharField(source="class_type.name", read_only=True)
     class_type_color = serializers.CharField(source="class_type.color", read_only=True)
     instructor_name = serializers.CharField(source="instructor.name", read_only=True)

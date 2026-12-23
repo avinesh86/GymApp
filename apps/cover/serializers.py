@@ -2,11 +2,17 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
 from apps.timetable.serializers import TimetableEventSerializer
+from apps.users.constants import UserRole
+
 from .models import Absence, CoverOffer, CoverRequest, CoverResponse
 
 
-class AbsenceSerializer(serializers.ModelSerializer):
+MANAGER_ROLES = (UserRole.OWNER, UserRole.ADMIN, UserRole.GYM_MANAGER, UserRole.TEAM_LEADER)
+
+
+class AbsenceSerializer(SameTenantMixin, serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.name", read_only=True)
 
     class Meta:
@@ -30,7 +36,7 @@ class CoverOfferSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "offered_at"]
 
 
-class CoverRequestSerializer(serializers.ModelSerializer):
+class CoverRequestSerializer(SameTenantMixin, serializers.ModelSerializer):
     offers = CoverOfferSerializer(many=True, read_only=True)
     event = serializers.IntegerField(source="timetable_event_id", read_only=True)
     event_detail = TimetableEventSerializer(source="timetable_event", read_only=True)
@@ -42,6 +48,13 @@ class CoverRequestSerializer(serializers.ModelSerializer):
         return instructor.name if instructor else None
 
     def get_notes(self, obj):
+        # Why someone is away can be private: only managers and whoever raised
+        # the request see it.
+        request = self.context.get("request")
+        if request is None or not (
+            request.user.role in MANAGER_ROLES or obj.requested_by_id == request.user.pk
+        ):
+            return ""
         # The reason typed when the request was raised, else the absence's.
         if obj.notes:
             return obj.notes

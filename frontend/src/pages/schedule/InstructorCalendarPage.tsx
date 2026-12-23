@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
+import { errorDetail } from '../../lib/apiError'
 import {
   format,
   startOfWeek,
@@ -67,7 +68,7 @@ export function OwnEventCard({ event }: { event: TimetableEvent }) {
       toast.success('Cover requested')
       setConfirming(false)
     },
-    onError: () => toast.error('Failed to request cover'),
+    onError: (err) => toast.error(errorDetail(err, 'Failed to request cover')),
   })
 
   const canRequest = event.status === 'scheduled'

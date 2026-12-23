@@ -32,6 +32,9 @@ def auto_generate_invoices():
         period_start, period_end = _calculate_period(today, settings.invoice_frequency, anchor)
         if period_start is None:
             continue
+        last_start, last_end = _calculate_period(
+            period_start - timedelta(days=1), settings.invoice_frequency, anchor
+        )
 
         instructors = StaffProfile.objects.filter(
             tenant=tenant,
@@ -43,6 +46,10 @@ def auto_generate_invoices():
             try:
                 invoice = generate_invoice_for_instructor(instructor, period_start, period_end)
                 logger.info("Generated invoice %s for instructor %s", invoice.invoice_number, instructor.pk)
+                # Classes wait for a manager to say who taught them, which can
+                # happen after their period has ended.
+                if last_start is not None:
+                    generate_invoice_for_instructor(instructor, last_start, last_end, create_empty=False)
             except Exception:
                 logger.exception("Failed to generate invoice for instructor %s", instructor.pk)
 

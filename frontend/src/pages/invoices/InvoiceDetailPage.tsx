@@ -62,6 +62,8 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
   const [rejectNotes, setRejectNotes] = useState('')
   const [showDuplicatesModal, setShowDuplicatesModal] = useState(false)
   const [showPaidModal, setShowPaidModal] = useState(false)
+  /** Why approving was refused, when a class on it has to be sorted out first. */
+  const [blocked, setBlocked] = useState('')
   const [paymentDate, setPaymentDate] = useState(format(gymNow(gymTz), 'yyyy-MM-dd'))
   const [paymentReference, setPaymentReference] = useState('')
 
@@ -72,6 +74,7 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
 
   const { mutate: approve, isPending: isApproving } = useMutation({
     mutationFn: (confirmedDuplicates: number[]) => approveInvoice(invoiceId, confirmedDuplicates),
+    onMutate: () => setBlocked(''),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['invoices'] })
       setShowDuplicatesModal(false)
@@ -87,7 +90,10 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
         return
       }
       queryClient.invalidateQueries({ queryKey: ['invoices', invoiceId] })
-      toast.error(errorDetail(err, 'Failed to approve invoice'))
+      setShowDuplicatesModal(false)
+      const reason = errorDetail(err, 'Failed to approve invoice')
+      if (response?.status === 409) setBlocked(reason)
+      else toast.error(reason)
     },
   })
 
@@ -95,6 +101,7 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
     mutationFn: () => rejectInvoice(invoiceId, rejectNotes),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['invoices'] })
+      setBlocked('')
       toast.success('Invoice rejected')
       setShowRejectModal(false)
       setRejectNotes('')
@@ -234,7 +241,7 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
       {invoice.status === 'rejected' && invoice.rejection_reason && (
         <div className="mb-4 flex gap-2 rounded-lg border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">
           <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          <span><strong>Rejected:</strong> {invoice.rejection_reason}. Amend the line items and resubmit.</span>
+          <span><strong>Rejected:</strong> {invoice.rejection_reason}. Any classes that shouldn't be on it have been taken off. Check what's left, then resubmit.</span>
         </div>
       )}
 
@@ -243,6 +250,16 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
         <div className="mb-4 flex gap-2 rounded-lg border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-800" data-testid="flagged-warning">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
           <span>This invoice has line items edited by the instructor — please review the flagged items carefully.</span>
+        </div>
+      )}
+
+      {blocked && (
+        <div role="alert" className="mb-4 flex gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            <span className="font-semibold">Not approved.</span> {blocked}{' '}
+            <Link to="/cover" className="font-medium underline">Go to the Cover Board</Link>
+          </span>
         </div>
       )}
 
@@ -349,8 +366,8 @@ function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
           <DuplicateClassList duplicates={duplicates} />
           <p className="mt-3">
             Approving sends this invoice to payroll with {duplicateEvents.size === 1 ? 'that class' : 'those classes'} on
-            it, so the gym may pay twice. If only one of them taught it, go back, check the timetable shows
-            the right instructor, then reject the wrong invoice. The class comes off it.
+            it, so the gym may pay twice. If it should only be paid once, go back, check the timetable shows
+            who taught it, then reject the wrong invoice. The class comes off that one.
           </p>
         </div>
       </Modal>

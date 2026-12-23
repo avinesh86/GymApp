@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
+import { errorDetail } from '../../lib/apiError'
 import { MapPin, Clock, User, X, AlertTriangle, Copy, Trash2, RefreshCcw, Repeat2 } from 'lucide-react'
 import { format } from 'date-fns'
 import {
@@ -562,7 +563,7 @@ function ManageTab({
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       toast.success(selectedInstructor ? 'Instructor updated' : 'Instructor unassigned')
     },
-    onError: () => toast.error('Failed to update assignment'),
+    onError: (err) => toast.error(errorDetail(err, 'Failed to update assignment')),
   })
 
   const { mutate: requestCover, isPending: isRequestingCover } = useMutation({
@@ -574,7 +575,7 @@ function ManageTab({
       toast.success('Cover request created')
       onClose()
     },
-    onError: () => toast.error('Failed to create cover request'),
+    onError: (err) => toast.error(errorDetail(err, 'Failed to create cover request')),
   })
 
   const { mutate: duplicate, isPending: isDuplicating } = useMutation({

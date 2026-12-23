@@ -8,7 +8,7 @@ from apps.core.audit import log_audit
 from apps.core.timezones import to_tenant_local
 from apps.staff.models import StaffAvailability, StaffClassTypeCapability, StaffProfile
 from apps.timetable.models import TimetableEvent
-from apps.timetable.services import status_once_staffed
+from apps.timetable.services import lock_event, status_once_staffed
 
 from . import notifications
 from .models import Absence, CoverOffer, CoverRequest, CoverResponse
@@ -36,10 +36,12 @@ def _auto_dispatch_enabled(tenant) -> bool:
 
 def _absent_staff_id(cover_request: CoverRequest):
     """The instructor being covered — from the linked Absence, or (when none)
-    the event's current instructor. They are never offered their own cover."""
+    the event's current instructor, or whoever a manager took off it. They are
+    never offered their own cover."""
     if cover_request.absence:
         return cover_request.absence.staff_id
-    return cover_request.timetable_event.instructor_id
+    event = cover_request.timetable_event
+    return event.instructor_id or event.original_instructor_id
 
 
 def create_cover_request(
@@ -57,29 +59,34 @@ def create_cover_request(
     `urgency` is auto-computed from the time remaining before the class when not
     supplied. `initial_status` lets the caller open immediately (default) or hold
     for approval (PENDING_APPROVAL). `requested_by` is the instructor for
-    self-service requests, otherwise the acting manager.
+    self-service requests, otherwise the acting manager. Raises ValueError for a
+    cancelled class, which this would bring back.
     """
-    if urgency is None:
-        urgency = urgency_for_hours(
-            (timetable_event.start_datetime - timezone.now()).total_seconds() / 3600.0,
-            _critical_threshold(timetable_event.tenant),
+    with transaction.atomic():
+        lock_event(timetable_event)
+        if timetable_event.is_deleted or timetable_event.status == TimetableEvent.Status.CANCELLED:
+            raise ValueError("This class has been cancelled, so it doesn't need cover.")
+        if urgency is None:
+            urgency = urgency_for_hours(
+                (timetable_event.start_datetime - timezone.now()).total_seconds() / 3600.0,
+                _critical_threshold(timetable_event.tenant),
+            )
+
+        cover_request = CoverRequest.objects.create(
+            tenant=timetable_event.tenant,
+            timetable_event=timetable_event,
+            absence=absence,
+            status=initial_status,
+            urgency=urgency,
+            bonus_amount=bonus_amount or 0,
+            notes=(notes or "").strip(),
+            requested_by=requested_by or created_by,
+            created_by=created_by,
+            updated_by=created_by,
         )
 
-    cover_request = CoverRequest.objects.create(
-        tenant=timetable_event.tenant,
-        timetable_event=timetable_event,
-        absence=absence,
-        status=initial_status,
-        urgency=urgency,
-        bonus_amount=bonus_amount or 0,
-        notes=(notes or "").strip(),
-        requested_by=requested_by or created_by,
-        created_by=created_by,
-        updated_by=created_by,
-    )
-
-    timetable_event.status = TimetableEvent.Status.NEEDS_COVER
-    timetable_event.save(update_fields=["status", "updated_at"])
+        timetable_event.status = TimetableEvent.Status.NEEDS_COVER
+        timetable_event.save(update_fields=["status", "updated_at"])
 
     log_audit(created_by, "create_cover_request", cover_request)
     return cover_request
@@ -419,6 +426,7 @@ class OfferUnavailable(ValueError):
 
     MESSAGES = {
         "already_accepted": "This cover has already been accepted.",
+        "yours": "You're already down to teach this class.",
         "filled": "Someone else is already covering this class.",
         "expired": "This cover offer has expired.",
         "cancelled": "Cover is no longer needed for this class.",
@@ -439,10 +447,14 @@ def _why_unavailable(offer: CoverOffer, *, allow_ended: bool) -> str | None:
     """
     request = offer.cover_request
     event = request.timetable_event
-    if offer.status == CoverOffer.Status.ACCEPTED:
-        return "already_accepted"
+    # First, so nobody turns up to a class that isn't on.
     if event.is_deleted or event.status == TimetableEvent.Status.CANCELLED:
         return "cancelled"
+    teaching = event.instructor_id == offer.staff_id
+    if offer.status == CoverOffer.Status.ACCEPTED:
+        return "already_accepted" if teaching else "filled"
+    if teaching and request.status not in UNFILLED_STATUSES:
+        return "yours"
     if request.status == S.ACCEPTED:
         return "filled"
     if request.status == S.EXPIRED and not allow_ended:
@@ -526,10 +538,10 @@ def accept_cover_offer(
 
 def _unsettled_requests(event: TimetableEvent) -> list:
     """The class's requests that leave open who is teaching, locked for this
-    transaction."""
+    transaction. Includes ones cleared off the board, which settles nothing."""
     return list(
         CoverRequest.objects.select_for_update().filter(
-            tenant=event.tenant_id, timetable_event=event, is_deleted=False, status__in=UNSETTLED_STATUSES
+            tenant=event.tenant_id, timetable_event=event, status__in=UNSETTLED_STATUSES
         )
     )
 
@@ -618,8 +630,14 @@ def settle_requests_on_assignment(event: TimetableEvent, instructor: StaffProfil
         event.original_instructor_id = event.instructor_id
     if instructor is None or not unsettled:
         return
-    # The latest request is the one being answered; any older ones are repeats.
-    answered = max(unsettled, key=lambda r: r.pk)
+    # Asked about more than once: the request they were offered is the one being
+    # answered, or failing that the latest. The others are repeats.
+    offered = set(
+        CoverOffer.objects.filter(cover_request__in=unsettled, staff=instructor).values_list(
+            "cover_request", flat=True
+        )
+    )
+    answered = max(unsettled, key=lambda r: (r.pk in offered, r.bonus_amount, r.pk))
     transition(
         answered,
         S.ACCEPTED,
@@ -641,13 +659,12 @@ def teacher_unconfirmed() -> Q:
     to settle, so a class is always in exactly one of the two.
     """
     requests = CoverRequest.objects.filter(tenant=OuterRef("tenant"), timetable_event=OuterRef("pk"))
-    # A request accepted since then answers the older ones.
+    # One accepted since a request was raised answers it too.
     accepted_since = CoverRequest.objects.filter(
         tenant=OuterRef("tenant"),
         timetable_event=OuterRef("timetable_event"),
         status=S.ACCEPTED,
-        pk__gt=OuterRef("pk"),
-    )
+    ).filter(Q(pk__gt=OuterRef("pk")) | Q(accepted_at__gt=OuterRef("created_at")))
     return (
         Q(instructor__isnull=True)
         | Q(status=TimetableEvent.Status.NEEDS_COVER)
