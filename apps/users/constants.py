@@ -30,6 +30,15 @@ class UserRole:
     _VALID = {OWNER, ADMIN, GYM_MANAGER, PAYROLL, TEAM_LEADER, INSTRUCTOR, CLASS_COUNT_ADMIN}
 
     @classmethod
+    def may_decide(cls, actor_role: str, *roles: str | None) -> bool:
+        """Whether someone may give, change or take away these roles. Only an
+        owner or gym manager decides who is one: a gym manager can do all an
+        owner can. The one rule for every way in: the Staff page, the Access
+        screen and staff imports."""
+        full_access = any(role and cls.from_staff_role(role) in cls.FULL_ACCESS_ROLES for role in roles)
+        return not full_access or actor_role in cls.FULL_ACCESS_ROLES
+
+    @classmethod
     def from_staff_role(cls, role: str) -> str:
         """Map a free-text StaffProfile.role to a valid User.role.
 

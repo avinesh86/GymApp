@@ -89,11 +89,10 @@ class StaffProfileViewSet(TenantScopedMixin, ModelViewSet):
 
         Adding a staff member creates their login with this role. Owners and
         gym managers have full access and can add anyone, admins included; an
-        admin can add anyone except an owner.
+        admin can add anyone except those two.
         """
-        granted = UserRole.from_staff_role(role)
-        if granted == UserRole.OWNER and self.request.user.role not in UserRole.FULL_ACCESS_ROLES:
-            raise PermissionDenied("Only an owner or gym manager can give someone the owner role.")
+        if not UserRole.may_decide(self.request.user.role, role):
+            raise PermissionDenied("Only an owner or gym manager can add an owner or gym manager.")
 
     def perform_create(self, serializer):
         data = serializer.validated_data
@@ -124,9 +123,11 @@ class StaffProfileViewSet(TenantScopedMixin, ModelViewSet):
             # The role decides what the person can do in this gym. Owners,
             # gym managers and admins can change it; ownership is only handed
             # out or taken away by someone with full access.
-            actor_role = self.request.user.role
-            if UserRole.OWNER in (old_role, new_role) and actor_role not in UserRole.FULL_ACCESS_ROLES:
-                raise PermissionDenied("Only an owner or gym manager can change the owner role.")
+            # Their access can be higher than the profile says.
+            membership = serializer.instance.user.membership_for(self.request.tenant)
+            access = membership.role if membership else None
+            if not UserRole.may_decide(self.request.user.role, old_role, new_role, access):
+                raise PermissionDenied("Only an owner or gym manager can change who is an owner or gym manager.")
 
         staff = serializer.save(updated_by=self.request.user)
         if staff.role != old_role:

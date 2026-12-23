@@ -95,6 +95,20 @@ class User(AbstractBaseUser, PermissionsMixin):
         """Active Membership of this user in the given tenant, or None."""
         return self.memberships.filter(tenant=tenant, is_active=True).first()
 
+    def is_used_outside(self, tenant) -> bool:
+        """Whether another open gym relies on this login, so `tenant` alone
+        can't decide whether it works."""
+        others = self.memberships.exclude(tenant=tenant)
+        if others.filter(is_active=True, tenant__is_active=True).exists():
+            return True
+        # An old login may have no membership at its home gym until it next
+        # signs in, which creates one.
+        return (
+            self.tenant_id != tenant.id
+            and self.tenant.is_active
+            and not others.filter(tenant=self.tenant_id).exists()
+        )
+
 
 class Membership(models.Model):
     """A user's belonging to one gym (tenant), with a role scoped to that gym.

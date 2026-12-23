@@ -91,14 +91,17 @@ export async function listUsersPage(
     : response.data
 }
 
+/** `restored`: this gym had removed them, so they were put back. They are only
+ * emailed (`invite_sent`) if they never chose a password. */
+export type InvitedUser = User & { invite_sent?: boolean; restored?: boolean }
+
 export async function inviteUser(data: {
   email: string
   first_name: string
   last_name: string
   role: string
-  password?: string
-}): Promise<User> {
-  const response = await apiClient.post<User>('users/', data)
+}): Promise<InvitedUser> {
+  const response = await apiClient.post<InvitedUser>('users/', data)
   return response.data
 }
 

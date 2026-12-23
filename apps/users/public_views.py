@@ -80,7 +80,6 @@ class SetPasswordView(APIView):
             return Response({"password": exc.messages}, status=status.HTTP_400_BAD_REQUEST)
 
         user.set_password(password)
-        user.is_active = True
-        user.save(update_fields=["password", "is_active"])
+        user.save(update_fields=["password"])
         # Setting the password changes the hash, so the invite token is now spent.
         return Response({"detail": "Password set. You can now log in."})

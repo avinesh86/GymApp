@@ -35,6 +35,7 @@ def get_user_from_invite(uidb64: str, token: str) -> User | None:
         user = User.objects.get(pk=user_pk)
     except (TypeError, ValueError, OverflowError, User.DoesNotExist):
         return None
-    if not default_token_generator.check_token(user, token):
+    # Turning a login off also stops any link already sent for it.
+    if not user.is_active or not default_token_generator.check_token(user, token):
         return None
     return user

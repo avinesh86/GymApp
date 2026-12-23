@@ -27,11 +27,15 @@ def _ensure_membership(user: User, tenant, role: str) -> None:
     membership, created = Membership.objects.get_or_create(
         user=user,
         tenant=tenant,
-        defaults={"role": role, "is_active": True},
+        # An old login may have no membership at its home gym yet. Its own role
+        # is what it has there.
+        defaults={"role": user.role if user.tenant_id == tenant.id else role, "is_active": True},
     )
     if not created and not membership.is_active:
+        # They come back with the access asked for now, not what they had.
+        membership.role = role
         membership.is_active = True
-        membership.save(update_fields=["is_active"])
+        membership.save(update_fields=["role", "is_active"])
 
 
 def sync_membership_role(user: User, tenant, role: str) -> None:
