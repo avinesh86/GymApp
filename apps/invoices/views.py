@@ -29,6 +29,7 @@ from .serializers import (
 )
 from .services import (
     DuplicatesNotConfirmed,
+    TeacherNotConfirmed,
     approve_invoice,
     flag_line_item_edited,
     generate_invoice_for_instructor,
@@ -36,6 +37,7 @@ from .services import (
     has_duplicate_classes,
     mark_invoice_paid,
     reject_invoice,
+    remove_line_item,
     submit_invoice,
 )
 from .state import EDITABLE_STATUSES
@@ -112,7 +114,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
             updated = submit_invoice(invoice, submitted_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="approve")
     def approve(self, request, pk=None):
@@ -123,6 +125,10 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
             updated = approve_invoice(
                 invoice, approved_by=request.user, role=request.user.role,
                 confirmed_duplicates=serializer.validated_data["confirmed_duplicates"],
+            )
+        except TeacherNotConfirmed as exc:
+            return Response(
+                {"detail": str(exc), "code": "teacher_not_confirmed"}, status=status.HTTP_409_CONFLICT
             )
         except DuplicatesNotConfirmed as exc:
             return Response(
@@ -135,7 +141,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="reject")
     def reject(self, request, pk=None):
@@ -146,7 +152,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
         if not reason.strip():
             return Response({"detail": "A rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
         updated = reject_invoice(invoice, rejected_by=request.user, reason=reason)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="mark-paid")
     def mark_paid(self, request, pk=None):
@@ -166,13 +172,13 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="generate-pdf")
     def generate_pdf(self, request, pk=None):
         invoice = self.get_object()
         updated = generate_invoice_pdf(invoice)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
@@ -223,7 +229,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
                 return Response({"detail": "No staff profile for this user."}, status=status.HTTP_404_NOT_FOUND)
 
         invoice = generate_invoice_for_instructor(instructor, start, end)
-        return Response(InvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+        return Response(self.get_serializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
 class InvoiceLineItemViewSet(TenantScopedMixin, ModelViewSet):
@@ -257,7 +263,7 @@ class InvoiceLineItemViewSet(TenantScopedMixin, ModelViewSet):
         line_item = serializer.save(
             tenant=self.request.tenant,
             invoice=invoice,
-            is_manual_adjustment=is_instructor,
+            is_manual_adjustment=True,  # added by hand, whoever did it
             created_by=self.request.user,
             updated_by=self.request.user,
         )
@@ -276,7 +282,7 @@ class InvoiceLineItemViewSet(TenantScopedMixin, ModelViewSet):
     def perform_destroy(self, instance):
         invoice = self._invoice()
         self._check_editable(invoice)
-        instance.soft_delete(deleted_by=self.request.user)
+        remove_line_item(instance, removed_by=self.request.user)
         invoice.recalculate_total()
 
 

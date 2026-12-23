@@ -271,9 +271,11 @@ def advance_cover_requests():
     """
     from apps.tenants.models import TenantSettings
 
+    from django.db import transaction
+
     from . import notifications
     from .models import CoverOffer, CoverRequest
-    from .services import _create_offers, get_cover_candidates
+    from .services import _create_offers, get_cover_candidates, lock_request
     from .state import hours_until, transition
 
     now = timezone.now()
@@ -305,15 +307,20 @@ def advance_cover_requests():
             and hours_left <= threshold
             and cover_request.status in (CoverRequest.Status.OPEN, CoverRequest.Status.OFFERED)
         ):
-            transition(
-                cover_request,
-                CoverRequest.Status.CRITICAL,
-                None,
-                extra_fields={
-                    "urgency": CoverRequest.Urgency.CRITICAL,
-                    "critical_notified_at": now,
-                },
-            )
+            with transaction.atomic():
+                lock_request(cover_request)
+                # Accepted or cancelled since the list was loaded.
+                if cover_request.status not in (CoverRequest.Status.OPEN, CoverRequest.Status.OFFERED):
+                    continue
+                transition(
+                    cover_request,
+                    CoverRequest.Status.CRITICAL,
+                    None,
+                    extra_fields={
+                        "urgency": CoverRequest.Urgency.CRITICAL,
+                        "critical_notified_at": now,
+                    },
+                )
             notifications.notify_critical(cover_request)
             critical_count += 1
 

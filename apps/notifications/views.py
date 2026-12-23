@@ -82,15 +82,10 @@ class NotificationViewSet(TenantScopedMixin, ReadOnlyModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from apps.cover.models import CoverOffer
-        from apps.cover.services import OfferUnavailable, accept_cover_offer
+        from apps.cover.services import OfferUnavailable, accept_cover_offer, find_offer
 
-        try:
-            offer = CoverOffer.objects.select_related("cover_request__tenant").get(
-                accept_code=accept_code,
-                cover_request__tenant=request.tenant,
-            )
-        except CoverOffer.DoesNotExist:
+        offer = find_offer(accept_code, cover_request__tenant=request.tenant)
+        if offer is None:
             return Response(
                 {"detail": "This cover slot has already been filled or the offer has expired."},
                 status=status.HTTP_409_CONFLICT,

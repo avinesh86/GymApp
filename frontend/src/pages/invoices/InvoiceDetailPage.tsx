@@ -16,6 +16,7 @@ import { PageSpinner } from '../../components/ui/Spinner'
 import { Modal } from '../../components/ui/Modal'
 import { useAuth } from '../../hooks/useAuth'
 import { formatInGym, gymNow, parseDateOnly } from '../../lib/gymTime'
+import { errorDetail } from '../../lib/apiError'
 import { useGymTimezone } from '../../hooks/useGymTimezone'
 
 const STATUS_CONFIG: Record<InvoiceStatus, { label: string; variant: 'blue' | 'green' | 'grey' | 'red' | 'orange' | 'purple' }> = {
@@ -43,9 +44,15 @@ function DuplicateClassList({ duplicates }: { duplicates: DuplicateClass[] }) {
   )
 }
 
+/** Starts afresh for each invoice. Following a link from one to another would
+ *  otherwise leave a window open over the new one, and approve that instead. */
 export function InvoiceDetailPage() {
-  const gymTz = useGymTimezone()
   const { id } = useParams<{ id: string }>()
+  return <InvoiceDetail key={id} invoiceId={Number(id)} />
+}
+
+function InvoiceDetail({ invoiceId }: { invoiceId: number }) {
+  const gymTz = useGymTimezone()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { user } = useAuth()
@@ -57,8 +64,6 @@ export function InvoiceDetailPage() {
   const [showPaidModal, setShowPaidModal] = useState(false)
   const [paymentDate, setPaymentDate] = useState(format(gymNow(gymTz), 'yyyy-MM-dd'))
   const [paymentReference, setPaymentReference] = useState('')
-
-  const invoiceId = Number(id)
 
   const { data: invoice, isLoading } = useQuery({
     queryKey: ['invoices', invoiceId],
@@ -81,7 +86,8 @@ export function InvoiceDetailPage() {
         toast.error('A class on this invoice is also on another invoice. Check the list, then confirm.')
         return
       }
-      toast.error('Failed to approve invoice')
+      queryClient.invalidateQueries({ queryKey: ['invoices', invoiceId] })
+      toast.error(errorDetail(err, 'Failed to approve invoice'))
     },
   })
 
@@ -174,7 +180,7 @@ export function InvoiceDetailPage() {
         </div>
 
         {/* Actions */}
-        <div className="flex gap-2 mt-4 pt-4 border-t border-gray-100">
+        <div className="flex flex-wrap gap-2 mt-4 pt-4 border-t border-gray-100">
           <Button variant="secondary" size="sm" leftIcon={<Download className="h-4 w-4" />} onClick={handleDownload}>
             Download PDF
           </Button>
@@ -327,7 +333,7 @@ export function InvoiceDetailPage() {
       <Modal
         isOpen={showDuplicatesModal}
         onClose={() => setShowDuplicatesModal(false)}
-        title="Approve with duplicate classes?"
+        title={`Approve ${invoice.invoice_number} with duplicate classes?`}
         size="md"
         footer={
           <div className="flex justify-end gap-3">
@@ -343,7 +349,8 @@ export function InvoiceDetailPage() {
           <DuplicateClassList duplicates={duplicates} />
           <p className="mt-3">
             Approving sends this invoice to payroll with {duplicateEvents.size === 1 ? 'that class' : 'those classes'} on
-            it, so the gym may pay twice. If it's a mistake, go back and reject the invoice instead.
+            it, so the gym may pay twice. If only one of them taught it, go back, check the timetable shows
+            the right instructor, then reject the wrong invoice. The class comes off it.
           </p>
         </div>
       </Modal>

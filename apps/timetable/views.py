@@ -1,6 +1,7 @@
 import uuid
 from datetime import date
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
@@ -30,6 +31,7 @@ from .services import (
     delete_series,
     get_week_events,
     is_in_series,
+    lock_event,
     update_series,
 )
 
@@ -179,15 +181,23 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
             qs = self._filter_awaiting_attendance(qs)
         return self._scope_for_instructor(qs)
 
+    @transaction.atomic
     def perform_update(self, serializer):
-        # A new instructor goes through assign_instructor, so an edit settles
-        # the class's cover request the same way the Assign button does.
+        event = serializer.instance
+        # Someone may have accepted cover since this was loaded; saving the old
+        # copy over that would put the absent instructor back on the class.
+        lock_event(event)
         changes = serializer.validated_data
-        changed = "instructor" in changes and changes["instructor"] != serializer.instance.instructor
-        instructor = changes.pop("instructor", None)
+        # Status follows from assigning, cancelling and attendance. Setting it
+        # here could mark an uncovered class completed, and so pay for it.
+        changes.pop("status", None)
+        if event.status != TimetableEvent.Status.CANCELLED and "instructor" in changes:
+            # Assigned the same way as the Assign button, so the class's cover
+            # request is settled too.
+            instructor = changes.pop("instructor")
+            if instructor != event.instructor:
+                assign_instructor(event, instructor, self.request.user)
         super().perform_update(serializer)
-        if changed:
-            assign_instructor(serializer.instance, instructor, self.request.user)
 
     @action(detail=False, methods=["get"], url_path="week")
     def week(self, request):
@@ -221,7 +231,7 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
     def uncovered(self, request):
         """Finished classes nobody is confirmed as having taught. Managers name
         who taught, or cancel the class; until then it is on nobody's invoice."""
-        from apps.cover.services import teaching_staff, uncovered_classes
+        from apps.cover.services import uncovered_classes, who_could_have_taught
 
         classes = uncovered_classes(request.tenant)
         return Response({
@@ -229,7 +239,10 @@ class TimetableEventViewSet(TenantScopedMixin, ModelViewSet):
             "results": self.get_serializer(classes[:UNCOVERED_LIMIT], many=True).data,
             # Who could have taught them. Sent here because team leaders settle
             # these too, and they can't open the staff list.
-            "teachers": list(teaching_staff(request.tenant).values("id", "name")),
+            "teachers": [
+                {"id": s.pk, "name": s.name, "active": s.status == StaffProfile.Status.ACTIVE}
+                for s in who_could_have_taught(request.tenant)
+            ],
         })
 
     @action(detail=True, methods=["post"], url_path="assign-instructor")

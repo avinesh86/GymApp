@@ -115,8 +115,10 @@ class Command(BaseCommand):
         if options["reset"]:
             self._clear_previous_runs(tenant)
 
-        with transaction.atomic():
-            self._ensure_duplicate_invoices(tenant)
+        # Only where the tests run: these are invoices waiting for approval.
+        if options["reset"] or options["create_missing"]:
+            with transaction.atomic():
+                self._ensure_duplicate_invoices(tenant)
 
         self.stdout.write(
             self.style.SUCCESS(

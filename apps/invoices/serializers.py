@@ -41,7 +41,20 @@ class InvoiceLineItemSerializer(serializers.ModelSerializer):
             "has_bonus", "has_adjustment",
         ]
         read_only_fields = ["id", "amount", "class_name", "event_date", "duration_minutes",
-                            "rate_per_hour", "has_bonus", "has_adjustment"]
+                            "rate_per_hour", "has_bonus", "has_adjustment",
+                            # Set by the system. They decide what a manager is
+                            # warned about, so nobody edits them directly.
+                            "is_bonus", "is_manual_adjustment", "is_flagged", "flag_reason"]
+
+    def validate_timetable_event(self, event):
+        if event is not None and event.tenant_id != self.context["request"].tenant.pk:
+            raise serializers.ValidationError("Class not found.")
+        return event
+
+    def update(self, instance, validated_data):
+        # Which class a line pays for is fixed once it is added.
+        validated_data.pop("timetable_event", None)
+        return super().update(instance, validated_data)
 
 
 class InvoiceApprovalSerializer(serializers.ModelSerializer):

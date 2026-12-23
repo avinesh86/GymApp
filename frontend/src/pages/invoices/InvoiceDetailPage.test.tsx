@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import toast from 'react-hot-toast'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { InvoiceDetailPage } from './InvoiceDetailPage'
@@ -137,7 +138,31 @@ describe('InvoiceDetailPage: a class on more than one invoice', () => {
 
     await userEvent.click(await screen.findByRole('button', { name: /^approve$/i }))
 
-    expect(await screen.findByRole('dialog', { name: 'Approve with duplicate classes?' })).toHaveTextContent('Sam')
+    expect(await screen.findByRole('dialog', { name: 'Approve INV-1 with duplicate classes?' })).toHaveTextContent('Sam')
+  })
+
+  it('closes the window when following the link to the other invoice', async () => {
+    vi.mocked(getInvoice).mockImplementation(async (id) => id === 1
+      ? makeInvoice({ status: 'submitted', duplicate_classes: [duplicate] })
+      : makeInvoice({ id: 2, invoice_number: 'INV-2', status: 'submitted' }))
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /^approve$/i }))
+
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('link', { name: 'INV-2' }))
+
+    expect(await screen.findByText('INV-2')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says which class still needs an instructor', async () => {
+    const detail = 'Say who taught Spin on the Cover Board before approving this invoice.'
+    vi.mocked(getInvoice).mockResolvedValue(makeInvoice({ status: 'submitted' }))
+    vi.mocked(approveInvoice).mockRejectedValue({
+      response: { status: 409, data: { code: 'teacher_not_confirmed', detail } },
+    })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: /^approve$/i }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail))
   })
 
   it('approves straight away when there is none', async () => {

@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.core.files.base import ContentFile
-from django.db import models
+from django.db import models, transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
 
@@ -24,7 +24,7 @@ from apps.timetable.models import TimetableEvent
 
 from . import notifications
 from .models import Invoice, InvoiceApproval, InvoiceLineItem, PayrollBatch, PayRun
-from .state import transition
+from .state import EDITABLE_STATUSES, transition
 
 logger = logging.getLogger(__name__)
 
@@ -35,72 +35,144 @@ def generate_invoice_for_instructor(
     period_end: date,
 ) -> Invoice:
     """
-    Generates a draft invoice for an instructor by pulling all completed
-    timetable events in the period.  A class still waiting for cover is left
-    off: nobody has confirmed who taught it (see cover.uncovered_classes).
-    If a draft invoice already exists for
-    this period it returns that instead of creating a duplicate.
+    The instructor's draft invoice for a period, with every completed class in
+    it that they haven't invoiced yet.
+
+    An existing draft is brought up to date rather than duplicated. Once it has
+    been submitted, classes settled later go on a new draft of their own; when
+    there are none, the period's invoice is returned as it is. A class nobody is
+    confirmed as having taught is left off (see cover.uncovered_classes).
     """
-    existing = Invoice.objects.filter(
-        tenant=instructor.tenant,
-        instructor=instructor,
-        period_start=period_start,
-        period_end=period_end,
-        status=Invoice.Status.DRAFT,
-        is_deleted=False,
-    ).first()
+    with transaction.atomic():
+        # One at a time per instructor, or two would each add the same classes.
+        StaffProfile.objects.select_for_update().get(pk=instructor.pk)
+        period = Invoice.objects.filter(
+            tenant=instructor.tenant,
+            instructor=instructor,
+            period_start=period_start,
+            period_end=period_end,
+            is_deleted=False,
+        ).exclude(status=Invoice.Status.CANCELLED)
+        invoice = period.filter(status=Invoice.Status.DRAFT).first()
+        if invoice:
+            _drop_classes_not_theirs(invoice)
 
-    if existing:
-        return existing
+        events = _classes_to_invoice(instructor, period_start, period_end, draft=invoice)
+        created = invoice is None
+        if created:
+            earlier = period.order_by("-pk").first()
+            if earlier and not events:
+                return earlier
+            invoice = Invoice.objects.create(
+                tenant=instructor.tenant,
+                instructor=instructor,
+                period_start=period_start,
+                period_end=period_end,
+                status=Invoice.Status.DRAFT,
+            )
+        for event in events:
+            _add_class(invoice, event)
+        invoice.recalculate_total()
 
-    invoice = Invoice.objects.create(
-        tenant=instructor.tenant,
-        instructor=instructor,
-        period_start=period_start,
-        period_end=period_end,
-        status=Invoice.Status.DRAFT,
-    )
+    if created:
+        notifications.notify_draft_generated(invoice)
+    return invoice
+
+
+def _classes_to_invoice(instructor: StaffProfile, period_start: date, period_end: date, draft=None) -> list:
+    """The instructor's completed classes in the period that aren't on any of
+    their invoices, nor taken off `draft` by hand."""
+    from apps.cover.services import teacher_unconfirmed
 
     # The period is the gym's local days: a 9am Auckland class on the 1st is
     # 20:00 UTC the day before, and belongs in this period, not the last.
-    from apps.cover.services import has_live_request
-
     period_from, period_to = local_day_bounds(instructor.tenant, period_start, period_end)
-    events = TimetableEvent.objects.filter(
-        tenant=instructor.tenant,
-        instructor=instructor,
-        status=TimetableEvent.Status.COMPLETED,
-        start_datetime__gte=period_from,
-        start_datetime__lt=period_to,
-        is_deleted=False,
-    ).exclude(has_live_request()).select_related("class_type", "site")
-
-    for event in events:
-        attendance_count = _get_attendance_count(event)
-        _, rate_type, amount = _resolve_pay_rate(instructor, event, _class_day(event), attendance_count)
-        description = (
-            f"{event.class_type.name} — {format_datetime(event.start_datetime, event.tenant)}"
-        )
-        InvoiceLineItem.objects.create(
+    theirs = _class_lines().filter(
+        timetable_event=models.OuterRef("pk"), invoice__instructor=instructor
+    )
+    events = (
+        TimetableEvent.objects.filter(
+            ~models.Exists(theirs),
             tenant=instructor.tenant,
-            invoice=invoice,
-            timetable_event=event,
-            description=description,
-            quantity=Decimal("1"),
-            # The line's rate is what this class pays. InvoiceLineItem.save()
-            # sets amount = quantity × rate, so storing the base rate here
-            # dropped the per-head part of per-head and base + per-head pay.
-            rate=amount,
-            amount=amount,
+            instructor=instructor,
+            status=TimetableEvent.Status.COMPLETED,
+            start_datetime__gte=period_from,
+            start_datetime__lt=period_to,
+            is_deleted=False,
         )
+        .exclude(teacher_unconfirmed())
+        .select_related("class_type", "site")
+    )
+    if draft:
+        events = events.exclude(
+            pk__in=draft.line_items.filter(
+                is_deleted=True, flag_reason=REMOVED_BY_HAND, timetable_event__isnull=False
+            ).values("timetable_event")
+        )
+    return list(events)
 
-        # Apply bonus rules
-        _apply_bonus_rules(invoice, event, attendance_count)
-        _add_cover_bonus(invoice, event)
 
-    invoice.recalculate_total()
-    notifications.notify_draft_generated(invoice)
-    return invoice
+def _add_class(invoice: Invoice, event: TimetableEvent) -> None:
+    """Adds what one class pays: its rate and any bonuses."""
+    attendance_count = _get_attendance_count(event)
+    _, _, amount = _resolve_pay_rate(invoice.instructor, event, _class_day(event), attendance_count)
+    InvoiceLineItem.objects.create(
+        tenant=invoice.tenant,
+        invoice=invoice,
+        timetable_event=event,
+        description=f"{event.class_type.name} — {format_datetime(event.start_datetime, event.tenant)}",
+        quantity=Decimal("1"),
+        # The line's rate is what this class pays. InvoiceLineItem.save()
+        # sets amount = quantity × rate, so storing the base rate here
+        # dropped the per-head part of per-head and base + per-head pay.
+        rate=amount,
+        amount=amount,
+    )
+    _apply_bonus_rules(invoice, event, attendance_count)
+    _add_cover_bonus(invoice, event)
+
+
+def _drop_classes_not_theirs(invoice: Invoice) -> None:
+    """Take off classes this instructor isn't recorded as having taught: someone
+    else did, nobody is confirmed, or it was cancelled. Lines added by hand stay."""
+    from apps.cover.services import teacher_unconfirmed
+
+    theirs = TimetableEvent.objects.filter(
+        tenant=invoice.tenant_id, instructor=invoice.instructor_id, is_deleted=False
+    ).exclude(status=TimetableEvent.Status.CANCELLED).exclude(teacher_unconfirmed())
+    dropped = (
+        invoice.line_items.filter(
+            is_deleted=False, is_manual_adjustment=False, timetable_event__isnull=False
+        )
+        .exclude(timetable_event__in=theirs)
+        .update(is_deleted=True, updated_at=timezone.now())
+    )
+    if dropped:
+        invoice.recalculate_total()
+        log_audit(None, "invoice.classes_taken_off", invoice, after_data={"lines": dropped})
+
+
+def release_class_lines(event: TimetableEvent) -> None:
+    """Who taught a class has been settled: take it off the unsubmitted invoices
+    of anyone who didn't. Submitted ones are the manager's to reject."""
+    for invoice in Invoice.objects.filter(
+        tenant=event.tenant_id,
+        is_deleted=False,
+        status__in=EDITABLE_STATUSES,
+        line_items__timetable_event=event,
+        line_items__is_deleted=False,
+    ).distinct():
+        _drop_classes_not_theirs(invoice)
+
+
+# Marks a line someone deleted, so bringing the draft up to date doesn't undo it.
+REMOVED_BY_HAND = "Removed by hand"
+
+
+def remove_line_item(line_item: InvoiceLineItem, removed_by) -> None:
+    line_item.flag_reason = REMOVED_BY_HAND
+    line_item.save(update_fields=["flag_reason", "amount", "updated_at"])
+    line_item.soft_delete(deleted_by=removed_by)
 
 
 def flag_line_item_edited(line_item: InvoiceLineItem) -> None:
@@ -276,9 +348,20 @@ def _class_lines():
     ).filter(~models.Q(invoice__status=Invoice.Status.CANCELLED))
 
 
-def on_an_invoice() -> models.Exists:
-    """For filtering classes: is anyone being paid for it?"""
-    return models.Exists(_class_lines().filter(timetable_event=models.OuterRef("pk")))
+def approved_for_payment() -> models.Exists:
+    """For filtering classes: has a manager already approved paying for it?
+
+    Lines added by hand don't count: an instructor can add one for any class."""
+    return models.Exists(
+        _class_lines().filter(
+            tenant=models.OuterRef("tenant"),
+            timetable_event=models.OuterRef("pk"),
+            is_manual_adjustment=False,
+            invoice__status__in=(
+                Invoice.Status.MANAGER_APPROVED, Invoice.Status.PAYROLL_APPROVED, Invoice.Status.PAID,
+            ),
+        )
+    )
 
 
 def duplicate_class_lines(invoice: Invoice):
@@ -315,6 +398,31 @@ class DuplicatesNotConfirmed(ValueError):
         super().__init__(
             "Some classes on this invoice are also on another invoice. Check them, then confirm to approve."
         )
+
+
+class TeacherNotConfirmed(ValueError):
+    """The invoice pays for a class nobody is confirmed as having taught."""
+
+    def __init__(self, events):
+        classes = ", ".join(
+            f"{e.class_type.name} on {format_date(e.start_datetime, e.tenant)}" for e in events
+        )
+        super().__init__(f"Say who taught {classes} on the Cover Board before approving this invoice.")
+
+
+def _unconfirmed_classes(invoice: Invoice) -> list:
+    from apps.cover.services import teacher_unconfirmed
+
+    return list(
+        TimetableEvent.objects.filter(
+            teacher_unconfirmed(),
+            tenant=invoice.tenant_id,
+            pk__in=_class_lines().filter(invoice=invoice).values("timetable_event"),
+        )
+        .exclude(status=TimetableEvent.Status.CANCELLED)
+        .select_related("class_type", "tenant")
+        .order_by("start_datetime")
+    )
 
 
 def apply_pay_rates(invoice: Invoice) -> Invoice:
@@ -378,6 +486,9 @@ def approve_invoice(invoice: Invoice, approved_by, role: str, confirmed_duplicat
     turned up after the manager looked isn't waved through.
     """
     if invoice.status == Invoice.Status.SUBMITTED:
+        unconfirmed = _unconfirmed_classes(invoice)
+        if unconfirmed:
+            raise TeacherNotConfirmed(unconfirmed)
         duplicates = list(duplicate_class_lines(invoice))
         if {line.pk for line in duplicates} - set(confirmed_duplicates):
             raise DuplicatesNotConfirmed(duplicates)
@@ -413,7 +524,8 @@ def approve_invoice(invoice: Invoice, approved_by, role: str, confirmed_duplicat
 
 
 def reject_invoice(invoice: Invoice, rejected_by, reason: str) -> Invoice:
-    """Reject a submitted/manager-approved invoice; the instructor can amend + resubmit."""
+    """Reject a submitted/manager-approved invoice; the instructor can amend +
+    resubmit. Classes recorded as taught by someone else come off it here."""
     notes = (invoice.notes + f"\nRejected: {reason}").strip()
     transition(
         invoice, Invoice.Status.REJECTED, rejected_by,
@@ -425,6 +537,7 @@ def reject_invoice(invoice: Invoice, rejected_by, reason: str) -> Invoice:
             "rejected_at": timezone.now(),
         },
     )
+    _drop_classes_not_theirs(invoice)
     notifications.notify_rejected(invoice, reason)
     return invoice
 

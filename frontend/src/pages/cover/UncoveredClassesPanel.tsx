@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -9,10 +9,14 @@ import {
 import type { TimetableEvent } from '../../types'
 import { Button } from '../../components/ui/Button'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
+import { errorDetail } from '../../lib/apiError'
 import { parseDateOnly } from '../../lib/gymTime'
 
 /** Under 'timetable-events' so any change to a class refreshes it too. */
 export const UNCOVERED_KEY = ['timetable-events', 'uncovered']
+
+/** Shown before "Show all", so a long list doesn't bury the board below it. */
+const SHOWN_AT_FIRST = 5
 
 /**
  * Finished classes nobody is confirmed as having taught.
@@ -22,34 +26,50 @@ export const UNCOVERED_KEY = ['timetable-events', 'uncovered']
  */
 export function UncoveredClassesPanel() {
   const { data, isError, refetch } = useQuery({ queryKey: UNCOVERED_KEY, queryFn: listUncoveredClasses })
+  const [showAll, setShowAll] = useState(false)
+  const heading = useRef<HTMLHeadingElement>(null)
 
   if (isError) {
     return (
-      <div className="mb-8 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="mb-8 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
         Couldn't check for finished classes that had no cover.
         <Button size="sm" variant="secondary" onClick={() => refetch()}>Try again</Button>
       </div>
     )
   }
   if (!data || data.count === 0) return null
+  const rows = showAll ? data.results : data.results.slice(0, SHOWN_AT_FIRST)
 
   return (
     <section className="mb-8 rounded-xl border border-red-200 bg-white" aria-labelledby="uncovered-heading">
       <div className="border-b border-red-100 bg-red-50 px-4 py-3 rounded-t-xl">
-        <h2 id="uncovered-heading" className="flex items-center gap-2 text-sm font-semibold text-red-800">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
+        <h2 id="uncovered-heading" ref={heading} tabIndex={-1} className="flex items-center gap-2 text-sm font-semibold text-red-800 focus:outline-none">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
           Finished classes with no confirmed instructor ({data.count})
         </h2>
         <p className="mt-1 text-xs text-red-700">
-          These aren't on anyone's invoice. Choose who taught each class, or mark it as not run.
+          Nobody is paid for these until you choose who taught each class, or mark it as not run.
         </p>
       </div>
       <ul className="divide-y divide-gray-100">
-        {data.results.map((event) => (
-          <UncoveredRow key={event.id} event={event} teachers={data.teachers} />
+        {rows.map((event) => (
+          <UncoveredRow
+            key={event.id}
+            event={event}
+            teachers={data.teachers}
+            // The row is about to go, and keyboard focus would go with it.
+            onSettled={() => heading.current?.focus()}
+          />
         ))}
       </ul>
-      {data.count > data.results.length && (
+      {rows.length < data.results.length && (
+        <div className="border-t border-gray-100 px-4 py-2">
+          <Button size="sm" variant="secondary" onClick={() => setShowAll(true)}>
+            Show {data.results.length - rows.length} more
+          </Button>
+        </div>
+      )}
+      {showAll && data.count > data.results.length && (
         <p className="border-t border-gray-100 px-4 py-2 text-xs text-gray-500">
           Showing the latest {data.results.length}. Older ones appear as you settle these.
         </p>
@@ -58,11 +78,17 @@ export function UncoveredClassesPanel() {
   )
 }
 
-function UncoveredRow({ event, teachers }: { event: TimetableEvent; teachers: UncoveredClasses['teachers'] }) {
+interface UncoveredRowProps {
+  event: TimetableEvent
+  teachers: UncoveredClasses['teachers']
+  onSettled: () => void
+}
+
+function UncoveredRow({ event, teachers, onSettled }: UncoveredRowProps) {
   const queryClient = useQueryClient()
   const [taughtBy, setTaughtBy] = useState('')
   const [confirmingNotRun, setConfirmingNotRun] = useState(false)
-  const label = `${event.class_type_name}, ${format(parseDateOnly(event.date), 'EEE d MMM')}`
+  const label = `${event.class_type_name}, ${format(parseDateOnly(event.date), 'EEE d MMM')} at ${event.start_time}`
 
   function refresh() {
     queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
@@ -72,14 +98,18 @@ function UncoveredRow({ event, teachers }: { event: TimetableEvent; teachers: Un
 
   const { mutate: confirmTeacher, isPending: isConfirming } = useMutation({
     mutationFn: () => assignInstructor(event.id, Number(taughtBy)),
-    onSuccess: () => { refresh(); toast.success('Instructor confirmed') },
-    onError: () => toast.error('Failed to save who taught this class'),
+    onSuccess: () => { onSettled(); refresh(); toast.success('Instructor confirmed') },
+    // Refreshed too: it usually failed because someone else settled the class.
+    onError: (err) => { refresh(); toast.error(errorDetail(err, 'Failed to save who taught this class')) },
   })
   const { mutate: markNotRun, isPending: isCancelling } = useMutation({
     mutationFn: () => cancelEvent(event.id, 'Class did not run'),
-    onSuccess: () => { setConfirmingNotRun(false); refresh(); toast.success('Class marked as not run') },
-    onError: () => toast.error('Failed to update this class'),
+    onSuccess: () => {
+      setConfirmingNotRun(false); onSettled(); refresh(); toast.success('Class marked as not run')
+    },
+    onError: (err) => { refresh(); toast.error(errorDetail(err, 'Failed to update this class')) },
   })
+  const isSaving = isConfirming || isCancelling
 
   const others = teachers.filter((s) => s.id !== event.instructor)
 
@@ -100,20 +130,27 @@ function UncoveredRow({ event, teachers }: { event: TimetableEvent; teachers: Un
         <select
           aria-label={`Who taught ${label}?`}
           value={taughtBy}
+          disabled={isSaving}
           onChange={(e) => setTaughtBy(e.target.value)}
-          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-cyan-500 sm:w-56"
+          className="w-full rounded-lg border border-gray-300 bg-white min-h-[44px] px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50 sm:w-56"
         >
           <option value="">Who taught it?</option>
-          {others.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          {others.map((s) => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : ' (inactive)'}</option>)}
           {event.instructor && (
             <option value={event.instructor}>{event.instructor_name} (taught it after all)</option>
           )}
         </select>
         <div className="flex gap-2">
-          <Button size="sm" disabled={!taughtBy} isLoading={isConfirming} onClick={() => confirmTeacher()}>
+          <Button
+            size="sm" className="min-h-[44px]" aria-label={`Confirm who taught ${label}`}
+            disabled={!taughtBy || isSaving} isLoading={isConfirming} onClick={() => confirmTeacher()}
+          >
             Confirm
           </Button>
-          <Button size="sm" variant="secondary" onClick={() => setConfirmingNotRun(true)}>
+          <Button
+            size="sm" variant="secondary" className="min-h-[44px]" aria-label={`Didn't run: ${label}`}
+            disabled={isSaving} onClick={() => setConfirmingNotRun(true)}
+          >
             Didn't run
           </Button>
         </div>
@@ -123,7 +160,10 @@ function UncoveredRow({ event, teachers }: { event: TimetableEvent; teachers: Un
         onClose={() => setConfirmingNotRun(false)}
         onConfirm={() => markNotRun()}
         title="Class didn't run?"
-        message={`${label} will be marked as cancelled, and nobody will be paid for it.`}
+        message={
+          `${label} will be marked as cancelled, and nobody will be paid for it.` +
+          (event.attendance_count ? ` Its recorded attendance is ${event.attendance_count}, so check it really didn't run.` : '')
+        }
         confirmLabel="Mark as not run"
         cancelLabel="Go back"
         isLoading={isCancelling}

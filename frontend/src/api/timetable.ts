@@ -48,8 +48,8 @@ export async function listEventsPaginated(
 export interface UncoveredClasses {
   count: number
   results: TimetableEvent[]
-  /** Everyone a class can be put down to. */
-  teachers: { id: number; name: string }[]
+  /** Everyone a class can be put down to, including people who have since left. */
+  teachers: { id: number; name: string; active: boolean }[]
 }
 
 /** Finished classes nobody is confirmed as having taught, newest first. */

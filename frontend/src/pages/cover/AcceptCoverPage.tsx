@@ -6,9 +6,9 @@ type PageState = 'loading' | 'success' | 'unavailable' | 'error'
 
 /** What to tell someone whose link can't be used, by the server's reason. */
 const UNAVAILABLE: Record<string, { title: string; body: string }> = {
-  already_accepted: { title: 'Already accepted', body: 'This cover has already been accepted from this link. No action needed.' },
-  filled: { title: 'Slot already filled', body: 'Another instructor accepted this cover before you. No action needed.' },
-  cancelled: { title: 'Cover no longer needed', body: 'This cover request was cancelled, so the class is not yours to teach. No action needed.' },
+  already_accepted: { title: 'Already accepted', body: 'This offer has already been accepted. No action needed.' },
+  filled: { title: 'Slot already filled', body: 'Someone else is already covering this class. No action needed.' },
+  cancelled: { title: 'Cover no longer needed', body: "Cover is no longer needed for this class, so you don't need to teach it." },
   expired: { title: 'This offer has expired', body: 'You can no longer accept this cover. Contact your manager if you can still teach the class.' },
   ended: { title: 'This class has finished', body: 'If you taught it, ask your manager to record you as the instructor.' },
 }

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from apps.timetable.serializers import TimetableEventSerializer
@@ -22,9 +24,10 @@ class CoverOfferSerializer(serializers.ModelSerializer):
         model = CoverOffer
         fields = [
             "id", "staff", "staff_name", "instructor", "instructor_name",
-            "status", "offered_at", "responded_at", "accept_code",
+            "status", "offered_at", "responded_at",
         ]
-        read_only_fields = ["id", "offered_at", "accept_code"]
+        # Not accept_code: whoever holds it can accept as that instructor.
+        read_only_fields = ["id", "offered_at"]
 
 
 class CoverRequestSerializer(serializers.ModelSerializer):
@@ -75,6 +78,7 @@ class CoverRequestSerializer(serializers.ModelSerializer):
             "cancellation_reason", "cancelled_at", "cancelled_by_name",
             "created_at", "updated_at",
         ]
+        extra_kwargs = {"bonus_amount": {"min_value": Decimal("0")}}
 
 
 class CoverResponseSerializer(serializers.ModelSerializer):

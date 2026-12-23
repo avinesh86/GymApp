@@ -61,7 +61,7 @@ test.describe.serial('cover and invoice money', () => {
     const row = page.getByRole('listitem').filter({ hasText: '05:10' }).filter({ hasText: absent })
     await expect(row).toBeVisible()
     await row.getByRole('combobox').selectOption({ label: `${absent} (taught it after all)` })
-    await row.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await row.getByRole('button', { name: /^Confirm who taught/ }).click()
 
     await expectToast(page, 'Instructor confirmed')
     await expect(row).toBeHidden()

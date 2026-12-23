@@ -322,7 +322,7 @@ export function DashboardPage() {
                 ? '1 finished class has no confirmed instructor.'
                 : `${uncoveredCount} finished classes have no confirmed instructor.`}
             </span>{' '}
-            Nobody will be paid until you say who taught.
+            Nobody will be paid for {uncoveredCount === 1 ? 'it' : 'them'} until you say who taught.
           </span>
           <ChevronRight className="h-4 w-4 shrink-0" />
         </button>

@@ -124,7 +124,7 @@ def status_once_staffed(event: TimetableEvent) -> str:
     return TimetableEvent.Status.SCHEDULED
 
 
-def _lock(event: TimetableEvent) -> None:
+def lock_event(event: TimetableEvent) -> None:
     """Hold the class for this transaction and catch up with its latest state:
     someone may have accepted cover for it since it was loaded."""
     TimetableEvent.objects.select_for_update().get(pk=event.pk)
@@ -140,12 +140,12 @@ def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) 
     marks it unfilled so it surfaces as needing an instructor again.
     """
     from apps.cover.services import settle_requests_on_assignment
+    from apps.invoices.services import release_class_lines
 
-    _lock(timetable_event)
+    lock_event(timetable_event)
     before = {"instructor_id": timetable_event.instructor_id, "status": timetable_event.status}
 
-    if instructor:
-        settle_requests_on_assignment(timetable_event, instructor, assigned_by)
+    settle_requests_on_assignment(timetable_event, instructor, assigned_by)
     timetable_event.instructor = instructor
     timetable_event.status = (
         status_once_staffed(timetable_event) if instructor else TimetableEvent.Status.UNFILLED
@@ -159,6 +159,7 @@ def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) 
         "instructor_id": instructor.pk if instructor else None,
         "status": timetable_event.status,
     }
+    release_class_lines(timetable_event)
     log_audit(assigned_by, "assign_instructor", timetable_event, before, after)
     return timetable_event
 
@@ -167,8 +168,9 @@ def assign_instructor(timetable_event: TimetableEvent, instructor, assigned_by) 
 def cancel_event(timetable_event: TimetableEvent, cancelled_by, reason: str = "") -> TimetableEvent:
     """Soft-cancels a timetable event, and stops any cover offers for it."""
     from apps.cover.services import close_requests_for_cancelled_class
+    from apps.invoices.services import release_class_lines
 
-    _lock(timetable_event)
+    lock_event(timetable_event)
     close_requests_for_cancelled_class(timetable_event, cancelled_by)
     before = {"status": timetable_event.status}
 
@@ -176,6 +178,7 @@ def cancel_event(timetable_event: TimetableEvent, cancelled_by, reason: str = ""
     timetable_event.notes = (timetable_event.notes + f"\nCancelled: {reason}").strip()
     timetable_event.updated_by = cancelled_by
     timetable_event.save(update_fields=["status", "notes", "updated_by", "updated_at"])
+    release_class_lines(timetable_event)
 
     after = {"status": TimetableEvent.Status.CANCELLED, "reason": reason}
     log_audit(cancelled_by, "cancel_event", timetable_event, before, after)

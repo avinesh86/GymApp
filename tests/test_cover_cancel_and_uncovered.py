@@ -337,10 +337,11 @@ class TestUncoveredClasses:
         self._attendance(manager_api, ended)
         assert manager_api.get(f"/api/v1/timetable/events/{ended.pk}/").data["status"] == "needs_cover"
 
-    def test_a_class_already_on_an_invoice_is_not_listed(self, manager_api, ended, instructor, instructor_b, manager_user, rates):
-        """Invoiced before this release: the panel says these are on nobody's invoice."""
+    def test_a_class_already_approved_for_payment_is_not_listed(self, manager_api, ended, instructor, instructor_b, manager_user, rates):
+        """Approved before this release, so it has been dealt with."""
         TimetableEvent.objects.filter(pk=ended.pk).update(status=E.COMPLETED)
-        _invoice(instructor)
+        invoice = _invoice(instructor)
+        type(invoice).objects.filter(pk=invoice.pk).update(status="manager_approved")
         _offered(ended, instructor_b, manager_user)
         assert self._listed(manager_api) == []
 
@@ -368,7 +369,7 @@ class TestUncoveredClasses:
         data = _api(team_leader_user, tenant).get("/api/v1/timetable/events/uncovered/").data
 
         assert {t["id"] for t in data["teachers"]} == {instructor.pk, instructor_b.pk}
-        assert set(data["teachers"][0]) == {"id", "name"}
+        assert set(data["teachers"][0]) == {"id", "name", "active"}
 
     def test_instructors_cannot_see_the_list(self, tenant, instructor):
         api = _api(UserFactory(tenant=tenant, role="instructor"), tenant)

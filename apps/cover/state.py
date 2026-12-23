@@ -24,16 +24,20 @@ ALLOWED: dict[str, set[str]] = {
     S.OPEN: {S.OFFERED, S.CRITICAL, S.ACCEPTED, S.CANCELLED, S.EXPIRED},
     S.OFFERED: {S.OFFERED, S.CRITICAL, S.ACCEPTED, S.CANCELLED, S.EXPIRED},
     S.CRITICAL: {S.OFFERED, S.CRITICAL, S.ACCEPTED, S.CANCELLED, S.EXPIRED},
+    # Nobody can take it any more, but a manager can still say who taught.
+    S.EXPIRED: {S.ACCEPTED, S.CANCELLED},
     # Terminal states.
     S.ACCEPTED: set(),
     S.CANCELLED: set(),
-    S.EXPIRED: set(),
 }
 
 # Statuses from which the request is still "live" (work can still happen).
 ACTIVE_STATUSES = {S.OPEN, S.OFFERED, S.CRITICAL, S.PENDING_APPROVAL}
 # Statuses where the slot is unfilled and a manager could still act.
 UNFILLED_STATUSES = {S.OPEN, S.OFFERED, S.CRITICAL}
+# Statuses that leave open who is teaching. Expired counts: requests expire
+# soon after their class ends, and that doesn't tell us who taught it.
+UNSETTLED_STATUSES = ACTIVE_STATUSES | {S.EXPIRED}
 
 
 class InvalidTransition(ValueError):

@@ -1,7 +1,9 @@
 import logging
 
+from django.db.models import Case, When
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 
@@ -28,10 +30,12 @@ from .services import (
     create_cover_request,
     deny_cover_request,
     dispatch_cover_offers,
+    find_offer,
     get_cover_candidates,
     initial_status_for_tenant,
     submit_cover_request,
 )
+from .state import UNFILLED_STATUSES
 
 MANAGER_ROLES = (UserRole.OWNER, UserRole.ADMIN, UserRole.GYM_MANAGER, UserRole.TEAM_LEADER)
 
@@ -54,6 +58,9 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
     # ownership for instructors is enforced in perform_create.
     permission_classes = [IsInstructorOrAbove]
     filterset_fields = ["status", "urgency", "timetable_event"]
+    # No PUT or PATCH: requests change through the actions below. A plain edit
+    # let anyone set the bonus, which is now paid, or point it at another class.
+    http_method_names = ["get", "post", "delete", "head", "options"]
 
     def get_queryset(self):
         return (
@@ -88,6 +95,12 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
             )
         return super().destroy(request, *args, **kwargs)
 
+    @staticmethod
+    def _already_settled():
+        return Response(
+            {"detail": "Someone else has just dealt with this request."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
     def _user_is_manager(self) -> bool:
         return self.request.user.role in MANAGER_ROLES
 
@@ -97,6 +110,9 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
             tenant=self.request.tenant,
         )
 
+        if event.is_deleted or event.status == TimetableEvent.Status.CANCELLED:
+            raise ValidationError({"detail": "This class has been cancelled, so it doesn't need cover."})
+
         # Instructors may only request cover for a class they are assigned to.
         if not self._user_is_manager():
             own_staff_ids = set(
@@ -105,8 +121,6 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 ).values_list("pk", flat=True)
             )
             if event.instructor_id not in own_staff_ids:
-                from rest_framework.exceptions import PermissionDenied
-
                 raise PermissionDenied("You can only request cover for your own classes.")
 
         absence = None
@@ -120,7 +134,8 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
             created_by=self.request.user,
             requested_by=self.request.user,
             urgency=self.request.data.get("urgency"),
-            bonus_amount=self.request.data.get("bonus_amount", 0),
+            # What cover pays is the manager's decision.
+            bonus_amount=serializer.validated_data.get("bonus_amount", 0) if self._user_is_manager() else 0,
             notes=self.request.data.get("notes") or "",
             initial_status=initial_status_for_tenant(self.request.tenant),
         )
@@ -161,7 +176,10 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 {"detail": "Only requests pending approval can be approved."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        approve_cover_request(cover_request, actor=request.user)
+        try:
+            approve_cover_request(cover_request, actor=request.user)
+        except ValueError:
+            return self._already_settled()
         return Response(CoverRequestSerializer(cover_request).data)
 
     @action(detail=True, methods=["post"], url_path="deny", permission_classes=[IsGymManager])
@@ -173,7 +191,10 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         reason = (request.data.get("reason") or "").strip()
-        deny_cover_request(cover_request, actor=request.user, reason=reason)
+        try:
+            deny_cover_request(cover_request, actor=request.user, reason=reason)
+        except ValueError:
+            return self._already_settled()
         return Response(CoverRequestSerializer(cover_request).data)
 
     @action(detail=True, methods=["post"], url_path="cancel", permission_classes=[IsGymManager])
@@ -302,6 +323,11 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
                 is_deleted=False,
             )
             .select_related("cover_request__timetable_event")
+            # Requests cancelled before offers were closed with them can still
+            # have one waiting; a request that is still open comes first.
+            .order_by(
+                Case(When(cover_request__status__in=UNFILLED_STATUSES, then=0), default=1), "-pk"
+            )
             .first()
         )
         if offer is None:
@@ -324,11 +350,8 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
         serializer.is_valid(raise_exception=True)
         code = serializer.validated_data["accept_code"].upper()
 
-        try:
-            offer = CoverOffer.objects.select_related("cover_request__timetable_event").get(
-                accept_code=code, is_deleted=False
-            )
-        except CoverOffer.DoesNotExist:
+        offer = find_offer(code)
+        if offer is None:
             return Response({"detail": "Invalid or expired accept code."}, status=404)
 
         ip_address = request.META.get("REMOTE_ADDR")
