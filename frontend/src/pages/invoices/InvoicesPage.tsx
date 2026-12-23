@@ -181,11 +181,11 @@ export function InvoicesPage() {
         <h2 className="text-sm font-semibold text-gray-700 mb-3">All Invoices</h2>
         {allLoading ? (
           <PageSpinner />
-        ) : isError ? (
+        ) : isError && !invoicesPage ? (
           <EmptyState
             icon={<FileText className="h-12 w-12" />}
             title="Couldn't load invoices"
-            description="Something went wrong on our end. Try again, and tell us if it keeps happening."
+            description="Check your connection and try again, and tell us if it keeps happening."
             action={{ label: 'Try again', onClick: () => refetch() }}
           />
         ) : allInvoices.length === 0 && hasFilters ? (

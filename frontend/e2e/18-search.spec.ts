@@ -110,8 +110,10 @@ test.describe.serial('search', () => {
       await expect(invoiceCards(page).filter({ hasText: number })).toContainText(NAME)
     }
 
-    // And the way out of a search that finds nothing.
+    // And the way out of a search that finds nothing: the message's own button,
+    // which comes after the one beside the filters.
     await search.fill('nobody-by-this-name')
+    await expect(page.getByText('No invoices match these filters')).toBeVisible()
     await page.getByRole('button', { name: 'Clear Filters' }).last().click()
     await expect(search).toHaveValue('')
     await expect(invoiceCards(page).filter({ hasText: numbers[0] })).toBeVisible()

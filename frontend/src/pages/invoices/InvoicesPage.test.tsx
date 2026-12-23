@@ -21,13 +21,14 @@ function setRole(role: string) {
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <InvoicesPage />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return client
 }
 
 describe('InvoicesPage — searching', () => {
@@ -72,6 +73,27 @@ describe('InvoicesPage — searching', () => {
     vi.mocked(listInvoices).mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('No invoices match these filters')).toBeInTheDocument()
+  })
+
+  it('keeps the list on screen when refreshing it fails', async () => {
+    vi.mocked(listInvoices).mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: 1, invoice_number: 'INV-20260601-ABCD', instructor_name: 'Aroha Ngata', status: 'draft',
+        period_start: '2026-06-01', period_end: '2026-06-30', total_amount: '50.00',
+      } as never],
+    })
+    const client = renderPage()
+    await screen.findByText('INV-20260601-ABCD')
+
+    vi.mocked(listInvoices).mockRejectedValue(new Error('offline'))
+    await client.refetchQueries({ queryKey: ['invoices'] })
+
+    await waitFor(() =>
+      expect(client.getQueryCache().getAll().some((query) => query.state.status === 'error')).toBe(true),
+    )
+    expect(screen.getByText('INV-20260601-ABCD')).toBeInTheDocument()
+    expect(screen.queryByText("Couldn't load invoices")).not.toBeInTheDocument()
   })
 })
 
