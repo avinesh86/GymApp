@@ -21,7 +21,7 @@ class AbsenceSerializer(SameTenantMixin, serializers.ModelSerializer):
         read_only_fields = ["id", "reported_at", "created_at"]
 
 
-class CoverOfferSerializer(serializers.ModelSerializer):
+class CoverOfferSerializer(SameTenantMixin, serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.name", read_only=True)
     instructor = serializers.IntegerField(source="staff_id", read_only=True)
     instructor_name = serializers.CharField(source="staff.name", read_only=True)
