@@ -47,6 +47,25 @@ def notify_request_submitted(cover_request) -> None:
     )
 
 
+def notify_request_denied(cover_request, taken_off) -> None:
+    """Tell the instructor, so they neither turn up nor think they still must."""
+    if not taken_off.user:
+        return
+    reason = f" Reason: {cover_request.cancellation_reason}" if cover_request.cancellation_reason else ""
+    Notification.objects.create(
+        tenant=cover_request.tenant,
+        recipient=taken_off.user,
+        notification_type=Notification.NotificationType.SYSTEM,
+        title="Cover request denied",
+        body=(
+            f"Your cover request for {_event_label(cover_request.timetable_event)} was denied, and you've been "
+            f"taken off the class. You're only teaching it if a manager puts you back on.{reason}"
+        ),
+        related_object_type="cover_request",
+        related_object_id=str(cover_request.pk),
+    )
+
+
 def notify_managers_pending_approval(cover_request) -> None:
     """Tell managers a request is waiting for approval."""
     event = cover_request.timetable_event

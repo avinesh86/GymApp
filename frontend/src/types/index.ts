@@ -250,6 +250,8 @@ export interface CoverRequest {
   original_instructor_name: string | null
   urgency: CoverUrgency
   bonus_amount: string | null
+  /** False when a manager left the bonus off a class recorded afterwards. */
+  bonus_approved?: boolean
   status: CoverRequestStatus
   notes: string
   approved_at?: string | null

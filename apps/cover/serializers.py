@@ -79,7 +79,7 @@ class CoverRequestSerializer(SameTenantMixin, serializers.ModelSerializer):
         model = CoverRequest
         fields = [
             "id", "timetable_event", "event", "event_detail",
-            "absence", "status", "urgency", "bonus_amount",
+            "absence", "status", "urgency", "bonus_amount", "bonus_approved",
             "original_instructor_name", "notes",
             "requested_by", "approved_by", "approved_at",
             "accepted_by", "accepted_by_name", "accepted_at",
@@ -88,7 +88,7 @@ class CoverRequestSerializer(SameTenantMixin, serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id", "event", "event_detail", "original_instructor_name",
-            "notes", "status",
+            "notes", "status", "bonus_approved",
             "requested_by", "approved_by", "approved_at",
             "accepted_by", "accepted_by_name", "accepted_at",
             "cancellation_reason", "cancelled_at", "cancelled_by_name",

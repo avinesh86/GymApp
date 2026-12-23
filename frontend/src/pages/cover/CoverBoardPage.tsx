@@ -20,6 +20,7 @@ import { UncoveredClassesPanel } from './UncoveredClassesPanel'
 import { PageHeader } from '../../components/shared/PageHeader'
 import { PageSpinner } from '../../components/ui/Spinner'
 import { Button } from '../../components/ui/Button'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { Modal } from '../../components/ui/Modal'
 import { Badge } from '../../components/ui/Badge'
 import { RoleGuard } from '../../components/shared/RoleGuard'
@@ -172,6 +173,9 @@ export function CoverBoardPage() {
   // Whether accepting an offer for a finished class also pays its bonus
   const [addBonus, setAddBonus] = useState(false)
 
+  // The request being denied, while asking to confirm
+  const [denying, setDenying] = useState<CoverRequest | null>(null)
+
   // Cancel flow state
   const [showCancelForm, setShowCancelForm] = useState(false)
   const [cancellationReason, setCancellationReason] = useState('')
@@ -227,7 +231,7 @@ export function CoverBoardPage() {
     onError: (err) => failed(err, 'Failed to approve cover request'),
   })
 
-  const { mutate: deny } = useMutation({
+  const { mutate: deny, isPending: isDenying } = useMutation({
     mutationFn: (requestId: number) => denyCoverRequest(requestId, ''),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
@@ -235,6 +239,7 @@ export function CoverBoardPage() {
       toast.success('Cover request denied. The class has no instructor until you assign one.')
     },
     onError: (err) => failed(err, 'Failed to deny cover request'),
+    onSettled: () => setDenying(null),
   })
 
   function openDetails(request: CoverRequest) {
@@ -311,6 +316,22 @@ export function CoverBoardPage() {
         </select>
       </div>
 
+      <ConfirmDialog
+        isOpen={!!denying}
+        onClose={() => setDenying(null)}
+        onConfirm={() => denying && deny(denying.id)}
+        title="Deny this cover request?"
+        message={
+          denying
+            ? `${denying.original_instructor_name ?? 'The instructor'} will be taken off ${denying.event_detail.class_type_name}, ` +
+              'and it will have no instructor until you assign one. They are only paid for it if you put them back on.'
+            : ''
+        }
+        confirmLabel="Deny request"
+        cancelLabel="Go back"
+        isLoading={isDenying}
+      />
+
       {/* Pending approval (manager-gated mode) */}
       {pendingRequests.length > 0 && (
         <section className="mb-8">
@@ -322,7 +343,7 @@ export function CoverBoardPage() {
                 request={request}
                 onViewDetails={openDetails}
                 onApprove={(r) => approve(r.id)}
-                onDeny={(r) => deny(r.id)}
+                onDeny={setDenying}
               />
             ))}
           </div>

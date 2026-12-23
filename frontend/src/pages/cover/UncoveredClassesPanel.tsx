@@ -48,6 +48,13 @@ export function UncoveredClassesPanel() {
     firstNewRow.current = null
   }, [rows.length])
 
+  // Once only, or it would take focus from whatever is used next.
+  const allSettled = settledSome && data?.count === 0
+  const allSettledMessage = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (allSettled) allSettledMessage.current?.focus()
+  }, [allSettled])
+
   function showMore() {
     firstNewRow.current = rows.length
     setShown(shown === SHOWN_AT_FIRST ? PAGE : shown + PAGE)
@@ -66,7 +73,7 @@ export function UncoveredClassesPanel() {
     if (!settledSome) return null
     return (
       <p
-        ref={(el) => el?.focus()}
+        ref={allSettledMessage}
         tabIndex={-1}
         role="status"
         className="mb-8 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 focus:outline-none"

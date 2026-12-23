@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -113,6 +114,23 @@ describe('UncoveredClassesPanel', () => {
     await userEvent.click(bonus)
     await userEvent.click(screen.getByRole('button', { name: /Confirm who taught Spin/ }))
     await waitFor(() => expect(assignInstructor).toHaveBeenCalledWith(7, 2, true))
+  })
+
+  it('does not take focus back once the last class is settled', async () => {
+    vi.mocked(listUncoveredClasses)
+      .mockResolvedValueOnce({ count: 1, results: [spin], teachers: [{ id: 2, name: 'Cam Cover', active: true }] } as never)
+      .mockResolvedValue({ count: 0, results: [], teachers: [] })
+    vi.mocked(assignInstructor).mockResolvedValue({} as never)
+    function Board() {
+      const [text, setText] = useState('')
+      return <><UncoveredClassesPanel /><input aria-label="Reason" value={text} onChange={(e) => setText(e.target.value)} /></>
+    }
+    render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>)
+    await userEvent.selectOptions(await screen.findByLabelText(/Who taught Spin/), 'Cam Cover')
+    await userEvent.click(screen.getByRole('button', { name: /Confirm who taught Spin/ }))
+    expect(await screen.findByText(/Every finished class now has/)).toHaveFocus()
+    await userEvent.type(screen.getByLabelText('Reason'), 'hello')
+    expect(screen.getByLabelText('Reason')).toHaveValue('hello')
   })
 
   it('confirms when the last class is settled', async () => {

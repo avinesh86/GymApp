@@ -568,7 +568,9 @@ function ManageTab({
     enabled: hasFinished,
   })
   const original = String(event.instructor ?? event.original_instructor ?? '')
-  const canAddBonus = bonus > 0 && !!selectedInstructor && selectedInstructor !== original
+  // The original teaching it after all is owed no bonus for covering.
+  const isOriginalBack = event.status !== 'needs_cover' && selectedInstructor === String(event.original_instructor ?? '')
+  const canAddBonus = bonus > 0 && !!selectedInstructor && selectedInstructor !== original && !isOriginalBack
 
   const { mutate: updateAssignment, isPending: isAssigning } = useMutation({
     mutationFn: () =>

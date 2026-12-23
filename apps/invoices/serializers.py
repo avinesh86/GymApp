@@ -50,6 +50,10 @@ class InvoiceLineItemSerializer(SameTenantMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         # Which class a line pays for is fixed once it is added.
         validated_data.pop("timetable_event", None)
+        # So is what a line the system added is for: it tells a class's bonuses
+        # apart by name, and would add one again if it were renamed.
+        if not instance.is_manual_adjustment:
+            validated_data.pop("description", None)
         return super().update(instance, validated_data)
 
 
