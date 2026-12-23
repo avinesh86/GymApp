@@ -15,6 +15,7 @@ import {
 import type { CoverRequest, CoverOffer, CoverCandidate } from '../../types'
 import { CoverRequestCard } from './CoverRequestCard'
 import { CreateCoverRequestModal } from './CreateCoverRequestModal'
+import { UncoveredClassesPanel } from './UncoveredClassesPanel'
 import { PageHeader } from '../../components/shared/PageHeader'
 import { PageSpinner } from '../../components/ui/Spinner'
 import { Button } from '../../components/ui/Button'
@@ -24,11 +25,23 @@ import { RoleGuard } from '../../components/shared/RoleGuard'
 import { SetupGuard } from '../../components/shared/SetupGuard'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { RefreshCcw } from 'lucide-react'
+import { errorDetail } from '../../lib/apiError'
 
 const TIER_LABELS: Record<string, string> = {
   '1': 'First choice',
   '2': 'Second choice',
   '3': 'Wider pool',
+}
+
+/** Says why an action failed, and reloads the board: usually someone else has
+ *  just accepted, cancelled or settled the same request. */
+function useCoverActionFailed() {
+  const queryClient = useQueryClient()
+  return (error: unknown, fallback: string) => {
+    toast.error(errorDetail(error, fallback))
+    queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
+    queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
+  }
 }
 
 /**
@@ -40,6 +53,7 @@ const TIER_LABELS: Record<string, string> = {
  */
 function ManualDispatchPanel({ request }: { request: CoverRequest }) {
   const queryClient = useQueryClient()
+  const failed = useCoverActionFailed()
   const [selected, setSelected] = useState<number[]>([])
 
   const { data: tiers, isLoading, isError } = useQuery({
@@ -58,7 +72,7 @@ function ManualDispatchPanel({ request }: { request: CoverRequest }) {
         offers_sent === 1 ? 'Offer sent' : `${offers_sent} offers sent`
       )
     },
-    onError: () => toast.error('Failed to send offers'),
+    onError: (err) => failed(err, 'Failed to send offers'),
   })
 
   function toggle(staffId: number) {
@@ -136,8 +150,14 @@ function ManualDispatchPanel({ request }: { request: CoverRequest }) {
 }
 
 
+function classHasStarted(request: CoverRequest): boolean {
+  const start = request.event_detail?.start_datetime
+  return !!start && new Date(start) <= new Date()
+}
+
 export function CoverBoardPage() {
   const queryClient = useQueryClient()
+  const failed = useCoverActionFailed()
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [selectedRequest, setSelectedRequest] = useState<CoverRequest | null>(null)
   const [statusFilter, setStatusFilter] = useState('')
@@ -161,7 +181,7 @@ export function CoverBoardPage() {
       toast.success('Offer accepted')
       setSelectedRequest(null)
     },
-    onError: () => toast.error('Failed to accept offer'),
+    onError: (err) => failed(err, 'Failed to accept offer'),
   })
 
   const { mutate: cancelRequest, isPending: isCancelling } = useMutation({
@@ -175,7 +195,7 @@ export function CoverBoardPage() {
       setShowCancelForm(false)
       setCancellationReason('')
     },
-    onError: () => toast.error('Failed to cancel cover request'),
+    onError: (err) => failed(err, 'Failed to cancel cover request'),
   })
 
   const { mutate: removeRequest } = useMutation({
@@ -185,7 +205,7 @@ export function CoverBoardPage() {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Removed from the board')
     },
-    onError: () => toast.error('Failed to remove cover request'),
+    onError: (err) => failed(err, 'Failed to remove cover request'),
   })
 
   const { mutate: approve } = useMutation({
@@ -195,7 +215,7 @@ export function CoverBoardPage() {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Cover request approved — offers sent')
     },
-    onError: () => toast.error('Failed to approve cover request'),
+    onError: (err) => failed(err, 'Failed to approve cover request'),
   })
 
   const { mutate: deny } = useMutation({
@@ -205,7 +225,7 @@ export function CoverBoardPage() {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Cover request denied')
     },
-    onError: () => toast.error('Failed to deny cover request'),
+    onError: (err) => failed(err, 'Failed to deny cover request'),
   })
 
   const pendingRequests = allRequests.filter((r) => r.status === 'pending_approval')
@@ -244,6 +264,8 @@ export function CoverBoardPage() {
           </RoleGuard>
         }
       />
+
+      <UncoveredClassesPanel />
 
       {/* Filters */}
       <div className="flex gap-2 mb-6">
@@ -300,7 +322,7 @@ export function CoverBoardPage() {
           <EmptyState
             icon={<RefreshCcw className="h-10 w-10" />}
             title="No open cover requests"
-            description="All classes are covered. Great work!"
+            description="There are no open requests to show."
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -365,6 +387,11 @@ export function CoverBoardPage() {
                     <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
                     <p className="text-sm font-medium text-gray-800">
                       Why are you cancelling this request?
+                      <span className="block font-normal text-gray-500">
+                        Anyone it was offered to will no longer be able to accept it.
+                        {classHasStarted(selectedRequest) &&
+                          " This class has started, so you'll still need to say who taught it."}
+                      </span>
                     </p>
                   </div>
                   <textarea

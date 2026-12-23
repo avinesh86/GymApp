@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
+
 from .models import Notification, NotificationPreference
 
 
@@ -19,7 +21,7 @@ class MarkReadSerializer(serializers.Serializer):
     notification_ids = serializers.ListField(child=serializers.IntegerField())
 
 
-class NotificationPreferenceSerializer(serializers.ModelSerializer):
+class NotificationPreferenceSerializer(SameTenantMixin, serializers.ModelSerializer):
     class Meta:
         model = NotificationPreference
         fields = ["id", "staff", "notification_type", "in_app", "email", "whatsapp"]

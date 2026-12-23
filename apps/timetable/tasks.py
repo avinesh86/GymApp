@@ -64,8 +64,11 @@ def check_unfilled_classes():
 def mark_past_events_completed():
     """
     Runs hourly.  Transitions past events that were never closed out
-    (scheduled / unfilled / needs_cover) to COMPLETED, so the timetable
-    stops showing a finished class as 'Scheduled'.
+    (scheduled / unfilled) to COMPLETED, so the timetable stops showing a
+    finished class as 'Scheduled'.
+
+    Not needs_cover: completing it would put the class on the invoice of the
+    instructor who was away. A manager says who taught it, or cancels it.
 
     Cancelled and already-completed events are left untouched.  Attendance
     can still be recorded afterwards: the awaiting-attendance list keys off
@@ -76,7 +79,6 @@ def mark_past_events_completed():
     open_statuses = [
         TimetableEvent.Status.SCHEDULED,
         TimetableEvent.Status.UNFILLED,
-        TimetableEvent.Status.NEEDS_COVER,
     ]
     count = (
         TimetableEvent.objects.filter(

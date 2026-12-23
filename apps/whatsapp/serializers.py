@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
+
 from .models import StaffWhatsAppConsent, WhatsAppAccount, WhatsAppMessage, WhatsAppTemplate
 
 
@@ -69,7 +71,7 @@ class WhatsAppMessageSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class StaffWhatsAppConsentSerializer(serializers.ModelSerializer):
+class StaffWhatsAppConsentSerializer(SameTenantMixin, serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.name", read_only=True)
 
     class Meta:

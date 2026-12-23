@@ -41,6 +41,9 @@ export function InvoiceCard({ invoice, onClick }: InvoiceCardProps) {
             </div>
             <Badge variant={statusConfig.variant}>{statusConfig.label}</Badge>
           </div>
+          {invoice.has_duplicate_classes && (
+            <div className="mt-2"><Badge variant="red">Class on another invoice</Badge></div>
+          )}
 
           <p className="text-xs text-gray-400 mt-2">
             {format(parseDateOnly(invoice.period_start), 'd MMM')} –{' '}

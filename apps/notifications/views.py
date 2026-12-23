@@ -82,23 +82,22 @@ class NotificationViewSet(TenantScopedMixin, ReadOnlyModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from apps.cover.models import CoverOffer
-        from apps.cover.services import accept_cover_offer
+        from apps.cover.services import OfferUnavailable, accept_cover_offer, find_offer
 
-        try:
-            offer = CoverOffer.objects.select_related("cover_request__tenant").get(
-                accept_code=accept_code,
-                cover_request__tenant=request.tenant,
-                status=CoverOffer.Status.PENDING,
-            )
-        except CoverOffer.DoesNotExist:
+        offer = find_offer(accept_code, cover_request__tenant=request.tenant)
+        if offer is None:
             return Response(
                 {"detail": "This cover slot has already been filled or the offer has expired."},
                 status=status.HTTP_409_CONFLICT,
             )
 
         ip_address = request.META.get("REMOTE_ADDR")
-        accept_cover_offer(offer, accepted_by=request.user, ip_address=ip_address)
+        try:
+            accept_cover_offer(offer, accepted_by=request.user, ip_address=ip_address)
+        except OfferUnavailable as exc:
+            return Response(
+                {"detail": str(exc), "reason": exc.reason}, status=status.HTTP_409_CONFLICT
+            )
 
         # Mark the notification as read
         now = timezone.now()

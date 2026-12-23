@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
+
 from .models import (
     PaymentDetails,
     StaffAvailability,
@@ -22,7 +24,7 @@ class StaffQualificationSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "issued_date", "expiry_date"]
 
 
-class StaffClassTypeCapabilitySerializer(serializers.ModelSerializer):
+class StaffClassTypeCapabilitySerializer(SameTenantMixin, serializers.ModelSerializer):
     class_type_name = serializers.CharField(source="class_type.name", read_only=True)
 
     class Meta:
@@ -31,7 +33,7 @@ class StaffClassTypeCapabilitySerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class StaffAvailabilitySerializer(serializers.ModelSerializer):
+class StaffAvailabilitySerializer(SameTenantMixin, serializers.ModelSerializer):
     day_label = serializers.CharField(source="get_day_of_week_display", read_only=True)
 
     class Meta:
@@ -49,7 +51,7 @@ class StaffPayRateSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "rate_per_hour", "created_at"]
 
 
-class StaffPayRateOverrideSerializer(serializers.ModelSerializer):
+class StaffPayRateOverrideSerializer(SameTenantMixin, serializers.ModelSerializer):
     class Meta:
         model = StaffPayRateOverride
         fields = [

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
+import { errorDetail } from '../../lib/apiError'
 import { MapPin, Clock, User, X, AlertTriangle, Copy, Trash2, RefreshCcw, Repeat2 } from 'lucide-react'
 import { format } from 'date-fns'
 import {
@@ -559,19 +560,22 @@ function ManageTab({
       assignInstructor(event.id, selectedInstructor ? Number(selectedInstructor) : null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
+      queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       toast.success(selectedInstructor ? 'Instructor updated' : 'Instructor unassigned')
     },
-    onError: () => toast.error('Failed to update assignment'),
+    onError: (err) => toast.error(errorDetail(err, 'Failed to update assignment')),
   })
 
   const { mutate: requestCover, isPending: isRequestingCover } = useMutation({
     mutationFn: () => createCoverRequest({ timetable_event: event.id, urgency: 'high' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
+      // The class now needs cover, so the timetable is stale too.
+      queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
       toast.success('Cover request created')
       onClose()
     },
-    onError: () => toast.error('Failed to create cover request'),
+    onError: (err) => toast.error(errorDetail(err, 'Failed to create cover request')),
   })
 
   const { mutate: duplicate, isPending: isDuplicating } = useMutation({
@@ -597,6 +601,7 @@ function ManageTab({
     mutationFn: () => cancelEvent(event.id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['timetable-events'] })
+      queryClient.invalidateQueries({ queryKey: ['cover-requests'] })
       toast.success('Class cancelled')
       onClose()
     },

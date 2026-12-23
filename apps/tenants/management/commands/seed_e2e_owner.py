@@ -115,6 +115,11 @@ class Command(BaseCommand):
         if options["reset"]:
             self._clear_previous_runs(tenant)
 
+        # Only where the tests run: these are invoices waiting for approval.
+        if options["reset"] or options["create_missing"]:
+            with transaction.atomic():
+                self._ensure_duplicate_invoices(tenant)
+
         self.stdout.write(
             self.style.SUCCESS(
                 f"{'Created' if created else 'Reset'} {user.email} as owner of "
@@ -137,6 +142,61 @@ class Command(BaseCommand):
         Membership.objects.update_or_create(
             user=user, tenant=tenant, defaults={"role": UserRole.INSTRUCTOR, "is_active": True}
         )
+
+    def _ensure_duplicate_invoices(self, tenant):
+        """One class on two people's submitted invoices, for the approval journey.
+
+        Only an instructor can generate an invoice, and only from their own
+        login, so two of them can't be made by clicking as the owner. The
+        class is two months back and everything it hangs off is inactive, so
+        nothing here shows up in the lists the other tests pick from.
+        """
+        from datetime import timedelta
+        from decimal import Decimal
+
+        from django.utils import timezone
+
+        from apps.invoices.models import Invoice, InvoiceLineItem
+        from apps.staff.models import StaffProfile
+        from apps.tenants.models import Site
+        from apps.timetable.models import ClassType, TimetableEvent
+
+        if ClassType.objects.filter(tenant=tenant, name="E2E ZZ Double Billed").exists():
+            return
+        class_type = ClassType.objects.create(
+            tenant=tenant, name="E2E ZZ Double Billed", is_active=False
+        )
+        site, _ = Site.objects.get_or_create(
+            tenant=tenant, name="E2E ZZ Studio", defaults={"is_active": False}
+        )
+        start = timezone.now() - timedelta(days=60)
+        event = TimetableEvent.objects.create(
+            tenant=tenant, class_type=class_type, site=site, capacity=20,
+            start_datetime=start, end_datetime=start + timedelta(hours=1),
+            status=TimetableEvent.Status.COMPLETED,
+        )
+        for index, name in enumerate(("E2E ZZ First Biller", "E2E ZZ Second Biller")):
+            email = f"e2e-biller-{index}@example.com"
+            user, _ = User.objects.get_or_create(
+                email=email, defaults={"tenant": tenant, "role": UserRole.INSTRUCTOR, "is_active": False}
+            )
+            staff = StaffProfile.objects.create(
+                tenant=tenant, user=user, name=name, email=email,
+                role=UserRole.INSTRUCTOR, status=StaffProfile.Status.SUSPENDED,
+            )
+            if index == 0:
+                event.instructor = staff
+                event.save(update_fields=["instructor"])
+            invoice = Invoice.objects.create(
+                tenant=tenant, instructor=staff, status=Invoice.Status.SUBMITTED,
+                submitted_at=timezone.now(),
+                period_start=start.date(), period_end=start.date() + timedelta(days=13),
+            )
+            InvoiceLineItem.objects.create(
+                tenant=tenant, invoice=invoice, timetable_event=event,
+                description=class_type.name, quantity=1, rate=Decimal("50"),
+            )
+            invoice.recalculate_total()
 
     def _clear_previous_runs(self, tenant):
         """Remove what earlier runs created, so a run starts from a known state.
@@ -165,6 +225,10 @@ class Command(BaseCommand):
         }
         offers.delete()
         requests.delete()
+        # Before the classes: a line's class is cleared, not deleted, with it.
+        from apps.invoices.models import Invoice
+
+        Invoice.objects.filter(tenant=tenant, instructor__name__startswith="E2E ").delete()
         events.delete()
 
         for model, label in (

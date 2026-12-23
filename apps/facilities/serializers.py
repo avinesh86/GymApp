@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from apps.core.serializers import SameTenantMixin
 from apps.tenants.models import Site
 
 from .checklists import can_do, checklist_roles, open_overdue_filter, run_status
@@ -12,19 +13,13 @@ def _person(user) -> str:
     return user.full_name or user.email
 
 
-class _TenantScopedRelations:
-    """Refuse a site or machine from another gym."""
-
+# Refuses a site or machine from another gym, or a deleted machine.
+class _TenantScopedRelations(SameTenantMixin):
     def _tenant(self):
         return self.context["request"].tenant
 
-    def validate_site(self, site):
-        if site is not None and site.tenant_id != self._tenant().id:
-            raise serializers.ValidationError("Unknown site.")
-        return site
-
     def validate_equipment(self, equipment):
-        if equipment is not None and (equipment.tenant_id != self._tenant().id or equipment.is_deleted):
+        if equipment is not None and equipment.is_deleted:
             raise serializers.ValidationError("Unknown equipment.")
         return equipment
 
@@ -132,7 +127,7 @@ class FaultBoardSerializer(_TenantScopedRelations, serializers.ModelSerializer):
 # ─── Checklists ──────────────────────────────────────────────────────────────
 
 
-class ChecklistItemSerializer(serializers.ModelSerializer):
+class ChecklistItemSerializer(SameTenantMixin, serializers.ModelSerializer):
     id = serializers.IntegerField(required=False)
     equipment = serializers.PrimaryKeyRelatedField(
         queryset=Equipment.objects.all(), allow_null=True, required=False

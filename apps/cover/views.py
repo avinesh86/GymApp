@@ -1,10 +1,11 @@
 import logging
 
-from django.utils import timezone
+from django.db.models import Case, When
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import ParseError, PermissionDenied
 from rest_framework.response import Response
-from rest_framework.viewsets import ModelViewSet
+from rest_framework.viewsets import ModelViewSet, ReadOnlyModelViewSet
 
 logger = logging.getLogger(__name__)
 
@@ -12,27 +13,29 @@ from apps.core.mixins import TenantScopedMixin
 from apps.core.permissions import IsGymManager, IsInstructorOrAbove, IsTeamLeader
 from apps.staff.models import StaffProfile
 from apps.timetable.models import TimetableEvent
-from apps.users.constants import UserRole
 
 from .models import Absence, CoverOffer, CoverRequest
 from .serializers import (
+    MANAGER_ROLES,
     AbsenceSerializer,
     AcceptCodeSerializer,
     CoverOfferSerializer,
     CoverRequestSerializer,
 )
 from .services import (
+    OfferUnavailable,
     accept_cover_offer,
     approve_cover_request,
+    cancel_cover_request,
     create_cover_request,
     deny_cover_request,
     dispatch_cover_offers,
+    find_offer,
     get_cover_candidates,
     initial_status_for_tenant,
     submit_cover_request,
 )
-
-MANAGER_ROLES = (UserRole.OWNER, UserRole.ADMIN, UserRole.GYM_MANAGER, UserRole.TEAM_LEADER)
+from .state import ACTIVE_STATUSES, UNFILLED_STATUSES
 
 
 class AbsenceViewSet(TenantScopedMixin, ModelViewSet):
@@ -53,6 +56,9 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
     # ownership for instructors is enforced in perform_create.
     permission_classes = [IsInstructorOrAbove]
     filterset_fields = ["status", "urgency", "timetable_event"]
+    # No PUT or PATCH: requests change through the actions below. A plain edit
+    # let anyone set the bonus, which is now paid, or point it at another class.
+    http_method_names = ["get", "post", "delete", "head", "options"]
 
     def get_queryset(self):
         return (
@@ -72,8 +78,6 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         """Remove a resolved request from the board. Soft delete, so the
         history behind reliability scores and invoicing is preserved."""
-        from .state import ACTIVE_STATUSES
-
         instance = self.get_object()
         if instance.status in ACTIVE_STATUSES:
             return Response(
@@ -87,14 +91,18 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
             )
         return super().destroy(request, *args, **kwargs)
 
+    @staticmethod
+    def _already_settled():
+        return Response(
+            {"detail": "Someone else has just dealt with this request."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
     def _user_is_manager(self) -> bool:
         return self.request.user.role in MANAGER_ROLES
 
     def perform_create(self, serializer):
-        event = TimetableEvent.objects.get(
-            pk=self.request.data.get("timetable_event"),
-            tenant=self.request.tenant,
-        )
+        event = serializer.validated_data["timetable_event"]
+        absence = serializer.validated_data.get("absence")
 
         # Instructors may only request cover for a class they are assigned to.
         if not self._user_is_manager():
@@ -104,25 +112,30 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 ).values_list("pk", flat=True)
             )
             if event.instructor_id not in own_staff_ids:
-                from rest_framework.exceptions import PermissionDenied
-
                 raise PermissionDenied("You can only request cover for your own classes.")
+            if absence and absence.staff_id not in own_staff_ids:
+                raise PermissionDenied("That absence isn't yours.")
+            # A repeat would send the same people a second offer, without any
+            # bonus the manager put on the first.
+            if CoverRequest.objects.filter(
+                tenant=self.request.tenant, timetable_event=event, is_deleted=False, status__in=ACTIVE_STATUSES
+            ).exists():
+                raise ParseError("Cover has already been requested for this class.")
 
-        absence = None
-        absence_id = self.request.data.get("absence")
-        if absence_id:
-            absence = Absence.objects.get(pk=absence_id, tenant=self.request.tenant)
-
-        cover_request = create_cover_request(
-            timetable_event=event,
-            absence=absence,
-            created_by=self.request.user,
-            requested_by=self.request.user,
-            urgency=self.request.data.get("urgency"),
-            bonus_amount=self.request.data.get("bonus_amount", 0),
-            notes=self.request.data.get("notes") or "",
-            initial_status=initial_status_for_tenant(self.request.tenant),
-        )
+        try:
+            cover_request = create_cover_request(
+                timetable_event=event,
+                absence=absence,
+                created_by=self.request.user,
+                requested_by=self.request.user,
+                urgency=self.request.data.get("urgency"),
+                # What cover pays is the manager's decision.
+                bonus_amount=serializer.validated_data.get("bonus_amount", 0) if self._user_is_manager() else 0,
+                notes=self.request.data.get("notes") or "",
+                initial_status=initial_status_for_tenant(self.request.tenant),
+            )
+        except ValueError as exc:
+            raise ParseError(str(exc)) from exc
         serializer.instance = cover_request
 
         try:
@@ -160,8 +173,11 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 {"detail": "Only requests pending approval can be approved."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        approve_cover_request(cover_request, actor=request.user)
-        return Response(CoverRequestSerializer(cover_request).data)
+        try:
+            approve_cover_request(cover_request, actor=request.user)
+        except ValueError:
+            return self._already_settled()
+        return Response(self.get_serializer(cover_request).data)
 
     @action(detail=True, methods=["post"], url_path="deny", permission_classes=[IsGymManager])
     def deny(self, request, pk=None):
@@ -172,8 +188,11 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         reason = (request.data.get("reason") or "").strip()
-        deny_cover_request(cover_request, actor=request.user, reason=reason)
-        return Response(CoverRequestSerializer(cover_request).data)
+        try:
+            deny_cover_request(cover_request, actor=request.user, reason=reason)
+        except ValueError:
+            return self._already_settled()
+        return Response(self.get_serializer(cover_request).data)
 
     @action(detail=True, methods=["post"], url_path="cancel", permission_classes=[IsGymManager])
     def cancel(self, request, pk=None):
@@ -193,20 +212,16 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from .state import transition
-
-        transition(
-            cover_request,
-            CoverRequest.Status.CANCELLED,
-            request.user,
-            extra_fields={
-                "cancellation_reason": reason,
-                "cancelled_at": timezone.now(),
-                "cancelled_by": request.user,
-            },
-        )
+        try:
+            cancel_cover_request(cover_request, request.user, reason)
+        except ValueError:
+            # Already closed some other way: expired, or accepted a moment ago.
+            return Response(
+                {"detail": "This request is already closed, so it can't be cancelled."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         logger.info("Cover request %s cancelled by %s: %s", cover_request.pk, request.user.pk, reason)
-        return Response(CoverRequestSerializer(cover_request).data)
+        return Response(self.get_serializer(cover_request).data)
 
     @action(detail=True, methods=["post"], url_path="accept", permission_classes=[IsTeamLeader])
     def accept(self, request, pk=None):
@@ -241,6 +256,7 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
                 offer,
                 accepted_by=request.user,
                 ip_address=request.META.get("REMOTE_ADDR"),
+                allow_ended=True,
             )
         except ValueError as exc:
             # Raised when the offer is no longer pending — usually because
@@ -248,7 +264,7 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
         cover_request.refresh_from_db()
-        return Response(CoverRequestSerializer(cover_request).data)
+        return Response(self.get_serializer(cover_request).data)
 
     @action(detail=True, methods=["post"], url_path="send-offers", permission_classes=[IsTeamLeader])
     def send_offers(self, request, pk=None):
@@ -256,13 +272,18 @@ class CoverRequestViewSet(TenantScopedMixin, ModelViewSet):
         cover_request = self.get_object()
         staff_ids = request.data.get("staff_ids")
         tier = int(request.data.get("tier", 1))
-        offers = dispatch_cover_offers(
-            cover_request, created_by=request.user, staff_ids=staff_ids, tier=tier
-        )
+        try:
+            offers = dispatch_cover_offers(
+                cover_request, created_by=request.user, staff_ids=staff_ids, tier=tier
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"offers_sent": len(offers)}, status=status.HTTP_200_OK)
 
 
-class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
+class CoverOfferViewSet(TenantScopedMixin, ReadOnlyModelViewSet):
+    # Read-only: offers are made, accepted and closed through the services. A
+    # plain edit could hand one to somebody else.
     serializer_class = CoverOfferSerializer
     permission_classes = [IsTeamLeader]
     filterset_fields = ["status", "cover_request"]
@@ -301,6 +322,11 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
                 is_deleted=False,
             )
             .select_related("cover_request__timetable_event")
+            # Requests cancelled before offers were closed with them can still
+            # have one waiting; a request that is still open comes first.
+            .order_by(
+                Case(When(cover_request__status__in=UNFILLED_STATUSES, then=0), default=1), "-pk"
+            )
             .first()
         )
         if offer is None:
@@ -308,7 +334,12 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
                 {"detail": "No pending cover offer for you on this class."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        accept_cover_offer(offer, accepted_by=request.user, ip_address=request.META.get("REMOTE_ADDR"))
+        try:
+            accept_cover_offer(offer, accepted_by=request.user, ip_address=request.META.get("REMOTE_ADDR"))
+        except OfferUnavailable as exc:
+            return Response(
+                {"detail": str(exc), "reason": exc.reason}, status=status.HTTP_409_CONFLICT
+            )
         return Response({"detail": "Cover accepted successfully."})
 
     @action(detail=False, methods=["post"], url_path="accept-by-code", permission_classes=[])
@@ -318,16 +349,14 @@ class CoverOfferViewSet(TenantScopedMixin, ModelViewSet):
         serializer.is_valid(raise_exception=True)
         code = serializer.validated_data["accept_code"].upper()
 
-        try:
-            offer = CoverOffer.objects.select_related("cover_request__tenant").get(
-                accept_code=code,
-                status=CoverOffer.Status.PENDING,
-                is_deleted=False,
-            )
-        except CoverOffer.DoesNotExist:
+        offer = find_offer(code)
+        if offer is None:
             return Response({"detail": "Invalid or expired accept code."}, status=404)
 
         ip_address = request.META.get("REMOTE_ADDR")
         accepted_by = request.user if request.user.is_authenticated else None
-        accept_cover_offer(offer, accepted_by=accepted_by, ip_address=ip_address)
+        try:
+            accept_cover_offer(offer, accepted_by=accepted_by, ip_address=ip_address)
+        except OfferUnavailable as exc:
+            return Response({"detail": str(exc), "reason": exc.reason}, status=404)
         return Response({"detail": "Cover accepted successfully."})

@@ -12,9 +12,9 @@ from django.utils import timezone
 from apps.attendance.models import AttendanceRecord
 from apps.invoices.models import Invoice, InvoiceLineItem, PayrollBatch, PayRun
 from apps.invoices.services import (
-    _apply_bonus_rules,
     _calculate_amount,
     _resolve_pay_rate,
+    _sync_class,
     apply_pay_rates,
     approve_invoice,
     generate_invoice_for_instructor,
@@ -190,8 +190,8 @@ class TestClassBonusApplication:
             bonus_type=ClassBonus.BonusType.FLAT_BONUS,
             bonus_amount=Decimal("15.00"),
         )
-        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type)
-        _apply_bonus_rules(invoice, event, 0)
+        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type, attendance_count=0)
+        _sync_class(invoice, event)
 
         bonus_items = invoice.line_items.filter(is_bonus=True)
         assert bonus_items.count() == 1
@@ -205,8 +205,8 @@ class TestClassBonusApplication:
             threshold=10,
             bonus_amount=Decimal("20.00"),
         )
-        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type)
-        _apply_bonus_rules(invoice, event, 12)
+        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type, attendance_count=12)
+        _sync_class(invoice, event)
 
         bonus_items = invoice.line_items.filter(is_bonus=True)
         assert bonus_items.count() == 1
@@ -219,8 +219,8 @@ class TestClassBonusApplication:
             threshold=10,
             bonus_amount=Decimal("20.00"),
         )
-        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type)
-        _apply_bonus_rules(invoice, event, 5)
+        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type, attendance_count=5)
+        _sync_class(invoice, event)
 
         bonus_items = invoice.line_items.filter(is_bonus=True)
         assert bonus_items.count() == 0
@@ -233,8 +233,8 @@ class TestClassBonusApplication:
             threshold=10,
             bonus_amount=Decimal("3.00"),
         )
-        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type)
-        _apply_bonus_rules(invoice, event, 15)
+        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type, attendance_count=15)
+        _sync_class(invoice, event)
 
         bonus_items = invoice.line_items.filter(is_bonus=True)
         assert bonus_items.count() == 1
@@ -248,8 +248,8 @@ class TestClassBonusApplication:
             threshold=10,
             bonus_amount=Decimal("3.00"),
         )
-        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type)
-        _apply_bonus_rules(invoice, event, 10)
+        invoice, event = self._make_invoice_and_event(tenant, instructor, class_type, attendance_count=10)
+        _sync_class(invoice, event)
 
         bonus_items = invoice.line_items.filter(is_bonus=True)
         assert bonus_items.count() == 0

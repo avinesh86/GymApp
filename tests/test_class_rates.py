@@ -297,18 +297,22 @@ def test_saving_rates_reprices_drafts_but_not_submitted_invoices(
     draft = generate_invoice_for_instructor(
         instructor, day - timedelta(days=1), day + timedelta(days=1)
     )
+    # Its own class: one class is never put on two of someone's invoices.
+    earlier = day - timedelta(days=10)
+    _taught(tenant, instructor, sprint, earlier, count=10)
     submitted = generate_invoice_for_instructor(
-        instructor, day - timedelta(days=2), day + timedelta(days=2)
+        instructor, earlier - timedelta(days=1), earlier + timedelta(days=1)
     )
     Invoice.objects.filter(pk=submitted.pk).update(status=Invoice.Status.SUBMITTED)
     assert draft.total_amount == Decimal("50")
+    assert submitted.total_amount == Decimal("50")
 
     response = _post(
         admin_user,
         tenant,
         instructor,
         {
-            "effective_from": (day - timedelta(days=7)).isoformat(),
+            "effective_from": (day - timedelta(days=20)).isoformat(),
             "rates": [
                 {"class_type": sprint.id, "rate_type": "per_class", "amount": "65"}
             ],

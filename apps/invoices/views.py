@@ -18,20 +18,26 @@ from apps.users.constants import UserRole
 
 from .models import Invoice, InvoiceLineItem, PayrollBatch, PayRun
 from .serializers import (
+    DuplicateClassSerializer,
     InvoiceActionSerializer,
     InvoiceLineItemSerializer,
     InvoiceListSerializer,
     InvoiceSerializer,
+    ManagerInvoiceListSerializer,
     PayrollBatchSerializer,
     PayRunSerializer,
 )
 from .services import (
+    ClassNotPayable,
+    DuplicatesNotConfirmed,
     approve_invoice,
     flag_line_item_edited,
     generate_invoice_for_instructor,
     generate_invoice_pdf,
+    has_duplicate_classes,
     mark_invoice_paid,
     reject_invoice,
+    remove_line_item,
     submit_invoice,
 )
 from .state import EDITABLE_STATUSES
@@ -52,8 +58,11 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
 
     def get_serializer_class(self):
         if self.action == "list":
-            return InvoiceListSerializer
+            return ManagerInvoiceListSerializer if self._is_manager_or_payroll() else InvoiceListSerializer
         return InvoiceSerializer
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "show_other_invoices": self._is_manager_or_payroll()}
 
     def get_permissions(self):
         current = getattr(self, "action", None)
@@ -81,6 +90,8 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
         # Instructors only ever see their own invoices.
         if not self._is_manager_or_payroll():
             qs = qs.filter(instructor_id__in=_own_staff_ids(self.request))
+        elif self.action == "list":
+            qs = qs.annotate(has_duplicate_classes=has_duplicate_classes())
         return qs
 
     def _require_owner_if_instructor(self, invoice):
@@ -103,7 +114,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
             updated = submit_invoice(invoice, submitted_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="approve")
     def approve(self, request, pk=None):
@@ -111,10 +122,26 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
         serializer = InvoiceActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            updated = approve_invoice(invoice, approved_by=request.user, role=request.user.role)
+            updated = approve_invoice(
+                invoice, approved_by=request.user, role=request.user.role,
+                confirmed_duplicates=serializer.validated_data["confirmed_duplicates"],
+            )
+        except ClassNotPayable as exc:
+            return Response(
+                {"detail": str(exc), "code": exc.code}, status=status.HTTP_409_CONFLICT
+            )
+        except DuplicatesNotConfirmed as exc:
+            return Response(
+                {
+                    "detail": str(exc),
+                    "code": "duplicate_classes",
+                    "duplicate_classes": DuplicateClassSerializer(exc.lines, many=True).data,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="reject")
     def reject(self, request, pk=None):
@@ -125,7 +152,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
         if not reason.strip():
             return Response({"detail": "A rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
         updated = reject_invoice(invoice, rejected_by=request.user, reason=reason)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="mark-paid")
     def mark_paid(self, request, pk=None):
@@ -145,13 +172,13 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="generate-pdf")
     def generate_pdf(self, request, pk=None):
         invoice = self.get_object()
         updated = generate_invoice_pdf(invoice)
-        return Response(InvoiceSerializer(updated).data)
+        return Response(self.get_serializer(updated).data)
 
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
@@ -202,7 +229,7 @@ class InvoiceViewSet(TenantScopedMixin, ModelViewSet):
                 return Response({"detail": "No staff profile for this user."}, status=status.HTTP_404_NOT_FOUND)
 
         invoice = generate_invoice_for_instructor(instructor, start, end)
-        return Response(InvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+        return Response(self.get_serializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
 class InvoiceLineItemViewSet(TenantScopedMixin, ModelViewSet):
@@ -236,7 +263,7 @@ class InvoiceLineItemViewSet(TenantScopedMixin, ModelViewSet):
         line_item = serializer.save(
             tenant=self.request.tenant,
             invoice=invoice,
-            is_manual_adjustment=is_instructor,
+            is_manual_adjustment=True,  # added by hand, whoever did it
             created_by=self.request.user,
             updated_by=self.request.user,
         )
@@ -255,7 +282,7 @@ class InvoiceLineItemViewSet(TenantScopedMixin, ModelViewSet):
     def perform_destroy(self, instance):
         invoice = self._invoice()
         self._check_editable(invoice)
-        instance.soft_delete(deleted_by=self.request.user)
+        remove_line_item(instance, removed_by=self.request.user)
         invoice.recalculate_total()
 
 

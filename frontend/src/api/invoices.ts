@@ -23,8 +23,12 @@ export async function getInvoice(id: number): Promise<Invoice> {
   return response.data
 }
 
-export async function approveInvoice(id: number, notes?: string): Promise<Invoice> {
-  const response = await apiClient.post<Invoice>(`invoices/${id}/approve/`, { notes })
+/** `confirmedDuplicates`: ids of the invoice's duplicate_classes the manager
+ * was shown and confirmed. The server refuses (409) if any are missing. */
+export async function approveInvoice(id: number, confirmedDuplicates: number[] = []): Promise<Invoice> {
+  const response = await apiClient.post<Invoice>(`invoices/${id}/approve/`, {
+    confirmed_duplicates: confirmedDuplicates,
+  })
   return response.data
 }
 
